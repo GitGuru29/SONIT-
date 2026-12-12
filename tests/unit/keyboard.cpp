@@ -12,7 +12,7 @@ int main() {
         KeyEvent{Key::Text," "}, KeyEvent{Key::Text,"N"}, KeyEvent{Key::Text,"/"}, KeyEvent{Key::Text,"?"},
         KeyEvent{Key::Enter}, KeyEvent{Key::Tab}, KeyEvent{Key::Backspace}, KeyEvent{Key::Up}, KeyEvent{Key::Down},
         KeyEvent{Key::Right}, KeyEvent{Key::Left}, KeyEvent{Key::Text,"é"}, KeyEvent{Key::Text,"界"},
-        KeyEvent{Key::Text,"🎵"}, MouseEvent{MouseAction::Press, MouseButton::Left, 0, 0}, KeyEvent{Key::Interrupt}, KeyEvent{Key::Suspend}
+        KeyEvent{Key::Text,"🎵"}, MouseEvent{MouseAction::Press, MouseButton::Left, 0, 0}, GraphicsReply{42, true}, KeyEvent{Key::Interrupt}, KeyEvent{Key::Suspend}
     };
     for (size_t split = 0; split <= input.size(); ++split) {
         Keyboard keyboard;

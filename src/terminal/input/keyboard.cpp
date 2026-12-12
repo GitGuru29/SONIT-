@@ -23,10 +23,16 @@ std::vector<InputEvent> Keyboard::read(std::string_view bytes, Clock::time_point
             continue;
         }
         if (state == State::ControlString || state == State::StringEscape) {
-            if ((state == State::StringEscape && byte == '\\') || (osc && byte == 7))
+            if ((state == State::StringEscape && byte == '\\') || (osc && byte == 7)) {
+                if (collect_apc) {
+                    if (auto reply = parse_graphics_reply(apc)) events.emplace_back(*reply);
+                }
                 state = State::Ground;
-            else
+            } else {
+                if (state == State::StringEscape || apc.size() >= 256) collect_apc = false;
+                if (collect_apc && byte != 27) apc += static_cast<char>(byte);
                 state = byte == 27 ? State::StringEscape : State::ControlString;
+            }
             continue;
         }
 
@@ -58,6 +64,8 @@ std::vector<InputEvent> Keyboard::read(std::string_view bytes, Clock::time_point
             }
             if (byte == '_' || byte == ']' || byte == 'P' || byte == '^' || byte == 'X') {
                 osc = byte == ']';
+                collect_apc = byte == '_';
+                apc.clear();
                 state = State::ControlString;
                 continue;
             }

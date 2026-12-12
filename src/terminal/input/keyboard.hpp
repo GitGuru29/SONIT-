@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mouse.hpp"
+#include "terminal/graphics/kitty_probe.hpp"
 #include <variant>
 #include <chrono>
 #include <string>
@@ -17,7 +18,7 @@ struct KeyEvent {
     bool operator==(const KeyEvent&) const = default;
 };
 
-using InputEvent = std::variant<KeyEvent, MouseEvent>;
+using InputEvent = std::variant<KeyEvent, MouseEvent, GraphicsReply>;
 
 class Keyboard {
 public:
@@ -33,6 +34,8 @@ private:
     unsigned remaining = 0;
     std::string parameters;
     bool plain_sequence = false;
+    bool collect_apc = false;
+    std::string apc;
     bool osc = false;
 };
 

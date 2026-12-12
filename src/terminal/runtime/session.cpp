@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "application/demo_playback.hpp"
 #include "terminal/components/player.hpp"
 #include <optional>
 #include <utility>
@@ -65,6 +66,10 @@ struct Dimensions {
 };
 
 struct Session {
+    explicit Session(DemoPlayback* fixture) : demo(fixture) {}
+    DemoPlayback* demo;
+    KittyProbe graphics;
+    std::optional<PlaybackSnapshot> last_playback;
     Dimensions viewport{};
     std::optional<Frame> presented;
     HitMap hits;
@@ -90,17 +95,24 @@ struct Session {
         }
 
         if (next.rows == 1) exit_focused = false;
-        auto scene = compose_player(next.rows, next.columns, colors, {{}, {}, exit_focused});
+        PlayerView view{{}, {}, exit_focused};
+        if (demo) {
+            view.playback = demo->snapshot(Keyboard::Clock::now());
+            view.title = view.playback->title;
+            view.artist = view.playback->artist;
+        }
+        auto scene = compose_player(next.rows, next.columns, colors, view);
         if (!emit(scene.frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
         presented = std::move(scene.frame);
         hits = std::move(scene.hits);
+        last_playback = view.playback;
     }
 
     termios saved{};
     bool raw = false;
     bool screen = false;
 
-    void enter() {
+    void enter(bool plain, uint32_t query_id) {
         struct stat input{}, output{};
         const char* term = std::getenv("TERM");
         if (!isatty(0) || !isatty(1) || fstat(0, &input) || fstat(1, &output)
@@ -116,6 +128,10 @@ struct Session {
             fail("open terminal screen");
         mouse = supports_sgr_mouse();
         if (mouse && !emit("\033[?1006h\033[?1000h")) fail("enable mouse input");
+        std::string_view terminal = term ? term : "";
+        if (!plain && !terminal.empty() && terminal != "linux" && !terminal.starts_with("vt")
+            && !emit(graphics.begin(query_id, KittyProbe::Clock::now())))
+            fail("query terminal graphics");
         resize();
     }
 
@@ -131,7 +147,18 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
     Keyboard keyboard;
     pollfd sources[] = {{signal_fd, POLLIN, 0}, {0, POLLIN, 0}};
     for (;;) {
-        if (poll(sources, 2, keyboard.timeout_ms(Keyboard::Clock::now())) < 0) {
+        auto now = Keyboard::Clock::now();
+        int timeout = keyboard.timeout_ms(now);
+        int probe_timeout = session.graphics.timeout_ms(now);
+        if (probe_timeout >= 0 && (timeout < 0 || probe_timeout < timeout)) timeout = probe_timeout;
+        if (session.demo && session.viewport.rows && session.viewport.columns) {
+            auto state = session.demo->snapshot(now);
+            if (!session.last_playback || state.elapsed != session.last_playback->elapsed ||
+                state.playing != session.last_playback->playing) session.draw();
+            int tick = session.demo->timeout_ms(now);
+            if (tick >= 0 && (timeout < 0 || tick < timeout)) timeout = tick;
+        }
+        if (poll(sources, 2, timeout) < 0) {
             if (errno == EINTR) continue;
             fail("wait for terminal input");
         }
@@ -157,29 +184,37 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
             if (const auto* key = std::get_if<KeyEvent>(&event)) {
                 if (key->key == Key::Interrupt) return false;
                 if (key->key == Key::Suspend) return true;
+                if (session.demo && key->key == Key::Text && key->text == " ")
+                    session.demo->toggle(Keyboard::Clock::now());
                 if (key->key == Key::Tab && !session.hits.empty()) {
                     session.exit_focused = !session.exit_focused;
                     session.draw();
                 }
                 if (key->key == Key::Enter && session.exit_focused && !session.hits.empty())
                     return false;
+            } else if (const auto* reply = std::get_if<GraphicsReply>(&event)) {
+                session.graphics.receive(*reply, KittyProbe::Clock::now());
             } else if (session.mouse) {
                 const auto& mouse = std::get<MouseEvent>(event);
-                if (mouse.action == MouseAction::Press && mouse.button == MouseButton::Left &&
-                    hit_test(session.hits, mouse.column, mouse.row) == Control::Exit)
-                    return false;
+                if (mouse.action != MouseAction::Press || mouse.button != MouseButton::Left) continue;
+                auto control = hit_test(session.hits, mouse.column, mouse.row);
+                if (control == Control::Exit) return false;
+                if (control == Control::TogglePlayback && session.demo)
+                    session.demo->toggle(Keyboard::Clock::now());
             }
         }
     }
 }
 }
 
-void run_session() {
+void run_session(bool demo, bool plain) {
+    DemoPlayback fixture;
     Signals signals;
+    uint32_t query_id = static_cast<uint32_t>(getpid());
     for (;;) {
         {
-            Session session;
-            session.enter();
+            Session session(demo ? &fixture : nullptr);
+            session.enter(plain, ++query_id);
             if (!await_suspend_or_exit(signals.fd, session)) return;
         }
         raise(SIGSTOP);

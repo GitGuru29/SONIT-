@@ -4,7 +4,7 @@
 
 namespace sonit::terminal {
 
-enum class Control { Exit };
+enum class Control { Exit, TogglePlayback };
 
 struct HitRegion {
     int column, row, width, height;
