@@ -8,16 +8,24 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(sonit_input src/terminal/input/keyboard.cpp src/terminal/input/mouse.cpp)
 target_include_directories(sonit_input PUBLIC src)
 
+find_package(ICU REQUIRED COMPONENTS uc i18n)
+add_library(sonit_layout src/terminal/layout/cell_row.cpp)
+target_include_directories(sonit_layout PUBLIC src)
+target_link_libraries(sonit_layout PRIVATE ICU::uc ICU::i18n)
+
 add_executable(sonit
     apps/sonit/main.cpp
     src/terminal/runtime/mouse_capability.cpp
     src/terminal/runtime/session.cpp
 )
 find_library(TERMINFO_LIBRARY NAMES tinfo ncursesw ncurses REQUIRED)
-target_link_libraries(sonit PRIVATE sonit_input ${TERMINFO_LIBRARY})
+target_link_libraries(sonit PRIVATE sonit_input sonit_layout ${TERMINFO_LIBRARY})
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(cell_row_test tests/unit/cell_row.cpp)
+    target_link_libraries(cell_row_test PRIVATE sonit_layout)
+    add_test(NAME unicode_cell_row COMMAND cell_row_test)
     add_executable(keyboard_test tests/unit/keyboard.cpp)
     target_link_libraries(keyboard_test PRIVATE sonit_input)
     add_test(NAME keyboard_input COMMAND keyboard_test)

@@ -1,5 +1,6 @@
 #include "session.hpp"
 #include "terminal/layout/hit_map.hpp"
+#include "terminal/layout/cell_row.hpp"
 #include "terminal/input/keyboard.hpp"
 
 #include <cerrno>
@@ -78,13 +79,16 @@ struct Session {
         if (!next.rows || !next.columns) return;
 
         std::string frame = "\033[2J\033[H\033[1m";
-        frame += std::string_view("SONIT").substr(0, next.columns);
+        CellRow title(next.columns);
+        title.write(0, "SONIT");
+        frame += title.text();
         frame += "\033[0m";
         if (next.rows > 1) {
             frame += "\033[" + std::to_string(next.rows) + ";1H";
-            auto label = std::string_view("Ctrl+C to exit").substr(0, next.columns);
-            frame += label;
-            next_hits.push_back({0, next.rows-1, static_cast<int>(label.size()), 1, Control::Exit});
+            CellRow footer(next.columns);
+            auto width = footer.write(0, "Ctrl+C to exit");
+            frame += footer.text();
+            next_hits.push_back({0, next.rows-1, static_cast<int>(width), 1, Control::Exit});
         }
         if (!emit(frame)) fail("draw terminal screen");
         hits.swap(next_hits);
