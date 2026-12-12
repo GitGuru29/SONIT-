@@ -63,3 +63,9 @@ Coalesce SIGWINCH notifications, read the latest dimensions and rebuild layout f
 | Enter and exit under a pseudo-terminal, inject setup failure, suspend/resume, send SIGTERM | Compare termios and flags with the original values and check cleanup for every enabled mode. |
 
 Use a fake clock, scripted input bytes, immutable snapshots and a writer with configurable short writes for deterministic renderer and parser tests. Use a pseudo-terminal for session restoration and resize tests. These fixtures require neither a running provider nor an audio device.
+
+### Running the Phase 1 fixture
+
+Launch `./build/sonit --demo` in a terminal. The fixture starts paused at 0:00 of a 4:38 track. Space or a left click on the transport toggles its clock. Resize the terminal during playback to move the transport and its hit region together. Ctrl+C exits. The fixture runs entirely in memory.
+
+Run `ctest --test-dir build --output-on-failure` after building. The deterministic clock test checks pause, resume, replay and the exact ANSI update at a one-second boundary. The pseudo-terminal test drives the executable through startup, keyboard playback, resize, mouse pause and terminal restoration.

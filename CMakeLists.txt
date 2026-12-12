@@ -24,6 +24,9 @@ target_link_libraries(sonit PRIVATE sonit_input sonit_layout ${TERMINFO_LIBRARY}
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(demo_test tests/unit/demo_playback.cpp)
+    target_link_libraries(demo_test PRIVATE sonit_layout)
+    add_test(NAME demo_playback COMMAND demo_test)
     add_executable(player_test tests/unit/player.cpp)
     target_link_libraries(player_test PRIVATE sonit_layout)
     add_test(NAME themed_player COMMAND player_test)

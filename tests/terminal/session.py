@@ -29,7 +29,7 @@ def exercise(action):
     if action == "indexed":
         env.update(TERM="xterm-256color", COLORTERM="", NO_COLOR="")
     try:
-        with subprocess.Popen([sys.argv[1]], stdin=slave, stdout=output,
+        with subprocess.Popen([sys.argv[1]] + (["--demo"] if action == "demo" else []), stdin=slave, stdout=output,
                               stderr=subprocess.PIPE, env=env) as child:
             try:
                 if action == "failure":
@@ -48,6 +48,16 @@ def exercise(action):
                         termios.tcsetwinsize(slave, (18, 8))
                         child.send_signal(signal.SIGWINCH)
                         read_until(master, b"Ctrl+C t")
+                    if action == "demo":
+                        assert b"Midnight Architecture" in frame and b"0:00 / 4:38" in frame
+                        os.write(master, b" ")
+                        assert b"[Space] Pause" in read_until(master, b"\x1b[0m")
+                        assert read_until(master, b"1") == b"\x1b[6;20H1"
+                        termios.tcsetwinsize(slave, (5, 32))
+                        child.send_signal(signal.SIGWINCH)
+                        assert b"[Space] Pause" in read_until(master, b"Ctrl+C to exit")
+                        os.write(master, b"\x1b[<0;1;2M")
+                        assert b"[Space] Play" in read_until(master, b" ")
                     if action == "resize":
                         termios.tcsetwinsize(slave, (1, 3))
                         child.send_signal(signal.SIGWINCH)
@@ -84,7 +94,7 @@ def exercise(action):
                         os.write(master, b"\x1b[<0;1;24M\x1b[<0;9;18M")
                         assert not select.select([master], [], [], 0.1)[0]
                         os.write(master, b"\x1b[<0;8;18M")
-                    elif action in ("quit", "keyboard_only"):
+                    elif action in ("quit", "keyboard_only", "demo"):
                         os.write(master, b"\x03")
                     else:
                         child.terminate()
@@ -102,5 +112,5 @@ def exercise(action):
         os.close(master)
 
 
-for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus", "theme", "indexed"):
+for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus", "theme", "indexed", "demo"):
     exercise(scenario)
