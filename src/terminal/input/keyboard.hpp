@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mouse.hpp"
+#include <variant>
 #include <chrono>
 #include <string>
 #include <string_view>
@@ -15,10 +17,12 @@ struct KeyEvent {
     bool operator==(const KeyEvent&) const = default;
 };
 
+using InputEvent = std::variant<KeyEvent, MouseEvent>;
+
 class Keyboard {
 public:
     using Clock = std::chrono::steady_clock;
-    std::vector<KeyEvent> read(std::string_view bytes, Clock::time_point now);
+    std::vector<InputEvent> read(std::string_view bytes, Clock::time_point now);
     int timeout_ms(Clock::time_point now) const;
 
 private:
@@ -27,6 +31,7 @@ private:
     Clock::time_point deadline{};
     std::string utf8;
     unsigned remaining = 0;
+    std::string parameters;
     bool plain_sequence = false;
     bool osc = false;
 };

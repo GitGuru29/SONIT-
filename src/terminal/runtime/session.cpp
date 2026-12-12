@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "terminal/layout/hit_map.hpp"
 #include "terminal/input/keyboard.hpp"
 
 #include <cerrno>
@@ -63,6 +64,8 @@ struct Dimensions {
 
 struct Session {
     Dimensions viewport{};
+    HitMap hits;
+    bool mouse = false;
 
     void resize() {
         winsize size{};
@@ -70,6 +73,8 @@ struct Session {
         Dimensions next{size.ws_row, size.ws_col};
         if (next == viewport) return;
         viewport = next;
+        hits.clear();
+        HitMap next_hits;
         if (!next.rows || !next.columns) return;
 
         std::string frame = "\033[2J\033[H\033[1m";
@@ -77,9 +82,12 @@ struct Session {
         frame += "\033[0m";
         if (next.rows > 1) {
             frame += "\033[" + std::to_string(next.rows) + ";1H";
-            frame += std::string_view("Ctrl+C to exit").substr(0, next.columns);
+            auto label = std::string_view("Ctrl+C to exit").substr(0, next.columns);
+            frame += label;
+            next_hits.push_back({0, next.rows-1, static_cast<int>(label.size()), 1, Control::Exit});
         }
         if (!emit(frame)) fail("draw terminal screen");
+        hits.swap(next_hits);
     }
 
     termios saved{};
@@ -100,10 +108,13 @@ struct Session {
         screen = true;
         if (!emit("\033[?1049h\033[?25l"))
             fail("open terminal screen");
+        mouse = supports_sgr_mouse();
+        if (mouse && !emit("\033[?1006h\033[?1000h")) fail("enable mouse input");
         resize();
     }
 
     ~Session() {
+        if (mouse) emit("\033[?1000l\033[?1006l");
         if (screen) emit("\033[0m\033[?25h\033[?1049l");
         if (raw)
             while (tcsetattr(0, TCSANOW, &saved) < 0 && errno == EINTR) {}
@@ -137,8 +148,15 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
             input = std::string_view(data, count);
         }
         for (const auto& event : keyboard.read(input, Keyboard::Clock::now())) {
-            if (event.key == Key::Interrupt) return false;
-            if (event.key == Key::Suspend) return true;
+            if (const auto* key = std::get_if<KeyEvent>(&event)) {
+                if (key->key == Key::Interrupt) return false;
+                if (key->key == Key::Suspend) return true;
+            } else if (session.mouse) {
+                const auto& mouse = std::get<MouseEvent>(event);
+                if (mouse.action == MouseAction::Press && mouse.button == MouseButton::Left &&
+                    hit_test(session.hits, mouse.column, mouse.row) == Control::Exit)
+                    return false;
+            }
         }
     }
 }

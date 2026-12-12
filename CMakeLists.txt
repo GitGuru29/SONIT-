@@ -5,14 +5,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(sonit_input src/terminal/input/keyboard.cpp)
+add_library(sonit_input src/terminal/input/keyboard.cpp src/terminal/input/mouse.cpp)
 target_include_directories(sonit_input PUBLIC src)
 
 add_executable(sonit
     apps/sonit/main.cpp
+    src/terminal/runtime/mouse_capability.cpp
     src/terminal/runtime/session.cpp
 )
-target_link_libraries(sonit PRIVATE sonit_input)
+find_library(TERMINFO_LIBRARY NAMES tinfo ncursesw ncurses REQUIRED)
+target_link_libraries(sonit PRIVATE sonit_input ${TERMINFO_LIBRARY})
 
 include(CTest)
 if(BUILD_TESTING)

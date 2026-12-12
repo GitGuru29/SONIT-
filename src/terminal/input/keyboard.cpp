@@ -8,10 +8,10 @@ int Keyboard::timeout_ms(Clock::time_point now) const {
     return static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count());
 }
 
-std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point now) {
-    std::vector<KeyEvent> events;
+std::vector<InputEvent> Keyboard::read(std::string_view bytes, Clock::time_point now) {
+    std::vector<InputEvent> events;
     if (state == State::Escape && now >= deadline) {
-        events.push_back({Key::Escape});
+        events.push_back(KeyEvent{Key::Escape});
         state = State::Ground;
     }
 
@@ -19,7 +19,7 @@ std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point n
         if (byte == 3 || byte == 26) {
             state = State::Ground;
             remaining = 0;
-            events.push_back({byte == 3 ? Key::Interrupt : Key::Suspend});
+            events.push_back(KeyEvent{byte == 3 ? Key::Interrupt : Key::Suspend});
             continue;
         }
         if (state == State::ControlString || state == State::StringEscape) {
@@ -40,11 +40,11 @@ std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point n
                         || (lead == 0xed && second >= 0xa0)
                         || (lead == 0xf0 && second < 0x90)
                         || (lead == 0xf4 && second >= 0x90);
-                    events.push_back({Key::Text, invalid ? "�" : utf8});
+                    events.push_back(KeyEvent{Key::Text, invalid ? "�" : utf8});
                 }
                 continue;
             }
-            events.push_back({Key::Text, "�"});
+            events.push_back(KeyEvent{Key::Text, "�"});
             remaining = 0;
         }
 
@@ -52,6 +52,7 @@ std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point n
             state = State::Ground;
             if (byte == '[' || byte == 'O') {
                 state = byte == '[' ? State::Csi : State::Ss3;
+                parameters.clear();
                 plain_sequence = true;
                 continue;
             }
@@ -60,19 +61,23 @@ std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point n
                 state = State::ControlString;
                 continue;
             }
-            events.push_back({Key::Escape});
+            events.push_back(KeyEvent{Key::Escape});
         }
 
         if (state == State::Csi || state == State::Ss3) {
             if (byte >= 0x20 && byte <= 0x3f) {
+                if (parameters.size() < 64) parameters += static_cast<char>(byte);
                 plain_sequence = false;
                 continue;
+            }
+            if (state == State::Csi && parameters.size() < 64) {
+                if (auto mouse = parse_mouse(parameters, byte)) events.emplace_back(*mouse);
             }
             state = State::Ground;
             if (byte >= 0x40 && byte <= 0x7e) {
                 if (plain_sequence && byte >= 'A' && byte <= 'D') {
                     constexpr Key arrows[] = {Key::Up, Key::Down, Key::Right, Key::Left};
-                    events.push_back({arrows[byte - 'A']});
+                    events.push_back(KeyEvent{arrows[byte - 'A']});
                 }
                 continue;
             }
@@ -83,17 +88,17 @@ std::vector<KeyEvent> Keyboard::read(std::string_view bytes, Clock::time_point n
             state = State::Escape;
             deadline = now + std::chrono::milliseconds(35);
             break;
-        case '\r': case '\n': events.push_back({Key::Enter}); break;
-        case 8: case 127: events.push_back({Key::Backspace}); break;
-        case '\t': events.push_back({Key::Tab}); break;
+        case '\r': case '\n': events.push_back(KeyEvent{Key::Enter}); break;
+        case 8: case 127: events.push_back(KeyEvent{Key::Backspace}); break;
+        case '\t': events.push_back(KeyEvent{Key::Tab}); break;
         default:
             if (byte >= 0xc2 && byte <= 0xf4) {
                 utf8.assign(1, static_cast<char>(byte));
                 remaining = byte < 0xe0 ? 1 : byte < 0xf0 ? 2 : 3;
             } else if (byte >= 0x80) {
-                events.push_back({Key::Text, "�"});
+                events.push_back(KeyEvent{Key::Text, "�"});
             } else if (byte >= 0x20) {
-                events.push_back({Key::Text, std::string(1, static_cast<char>(byte))});
+                events.push_back(KeyEvent{Key::Text, std::string(1, static_cast<char>(byte))});
             }
         }
     }
