@@ -9,7 +9,7 @@ add_library(sonit_input src/terminal/input/keyboard.cpp src/terminal/input/mouse
 target_include_directories(sonit_input PUBLIC src)
 
 find_package(ICU REQUIRED COMPONENTS uc i18n)
-add_library(sonit_layout src/terminal/layout/cell_row.cpp)
+add_library(sonit_layout src/terminal/layout/cell_row.cpp src/terminal/renderer/ansi.cpp)
 target_include_directories(sonit_layout PUBLIC src)
 target_link_libraries(sonit_layout PRIVATE ICU::uc ICU::i18n)
 
@@ -23,6 +23,9 @@ target_link_libraries(sonit PRIVATE sonit_input sonit_layout ${TERMINFO_LIBRARY}
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(ansi_test tests/unit/ansi.cpp)
+    target_link_libraries(ansi_test PRIVATE sonit_layout)
+    add_test(NAME ansi_diff COMMAND ansi_test)
     add_executable(cell_row_test tests/unit/cell_row.cpp)
     target_link_libraries(cell_row_test PRIVATE sonit_layout)
     add_test(NAME unicode_cell_row COMMAND cell_row_test)

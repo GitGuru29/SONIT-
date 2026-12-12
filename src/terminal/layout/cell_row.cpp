@@ -63,7 +63,7 @@ void CellRow::erase_glyph(unsigned column) {
     cells[column] = {};
 }
 
-unsigned CellRow::write(unsigned column, std::string_view text) {
+unsigned CellRow::write(unsigned column, std::string_view text, Style style) {
     if (column >= cells.size() || text.empty()) return 0;
     auto clean = sanitize(text);
     UErrorCode error = U_ZERO_ERROR;
@@ -75,12 +75,13 @@ unsigned CellRow::write(unsigned column, std::string_view text) {
     for (auto start = breaks->first(), end = breaks->next();
          end != icu::BreakIterator::DONE; start = end, end = breaks->next()) {
         auto glyph = make_cell(clean.tempSubStringBetween(start, end));
+        glyph.style = style;
         const unsigned width = glyph.width;
         if (width > cells.size() - cursor) break;
         erase_glyph(cursor);
         if (width == 2) {
             erase_glyph(cursor + 1);
-            cells[cursor + 1] = {"", 0};
+            cells[cursor + 1] = {"", 0, style};
         }
         cells[cursor] = std::move(glyph);
         cursor += width;

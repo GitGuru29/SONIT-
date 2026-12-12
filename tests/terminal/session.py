@@ -65,7 +65,11 @@ def exercise(action):
                             time.sleep(0.01)
                         assert termios.tcgetattr(slave) == original
                         child.send_signal(signal.SIGCONT)
-                    if action == "mouse":
+                    if action == "focus":
+                        os.write(master, b"\t")
+                        assert read_until(master, b"\x1b[0m") == b"\x1b[24;1H\x1b[1mCtrl+C to exit\x1b[0m"
+                        os.write(master, b"\r")
+                    elif action == "mouse":
                         # The old target is gone. The last visible footer cell is active.
                         os.write(master, b"\x1b[<0;1;24M\x1b[<0;9;18M")
                         assert not select.select([master], [], [], 0.1)[0]
@@ -88,5 +92,5 @@ def exercise(action):
         os.close(master)
 
 
-for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only"):
+for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus"):
     exercise(scenario)
