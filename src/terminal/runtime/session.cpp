@@ -1,6 +1,5 @@
 #include "session.hpp"
-#include "terminal/layout/hit_map.hpp"
-#include "terminal/renderer/ansi.hpp"
+#include "terminal/components/player.hpp"
 #include <optional>
 #include <utility>
 #include "terminal/input/keyboard.hpp"
@@ -69,6 +68,7 @@ struct Session {
     Dimensions viewport{};
     std::optional<Frame> presented;
     HitMap hits;
+    ColorMode colors = terminal_colors();
     bool mouse = false;
     bool exit_focused = false;
 
@@ -83,7 +83,6 @@ struct Session {
 
     void draw() {
         const auto next = viewport;
-        HitMap next_hits;
         if (!next.rows || !next.columns) {
             hits.clear();
             presented.reset();
@@ -91,16 +90,10 @@ struct Session {
         }
 
         if (next.rows == 1) exit_focused = false;
-        Frame frame(next.rows, next.columns);
-        frame.write(0, 0, "SONIT", Style::Bold);
-        if (next.rows > 1) {
-            auto width = frame.write(next.rows - 1, 0, "Ctrl+C to exit",
-                                     exit_focused ? Style::Bold : Style::Normal);
-            next_hits.push_back({0, next.rows-1, static_cast<int>(width), 1, Control::Exit});
-        }
-        if (!emit(frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
-        presented = std::move(frame);
-        hits.swap(next_hits);
+        auto scene = compose_player(next.rows, next.columns, colors, {{}, {}, exit_focused});
+        if (!emit(scene.frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
+        presented = std::move(scene.frame);
+        hits = std::move(scene.hits);
     }
 
     termios saved{};

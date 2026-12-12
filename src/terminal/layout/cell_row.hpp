@@ -1,11 +1,11 @@
 #pragma once
+#include "terminal/theme/theme.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace sonit::terminal {
 
-enum class Style { Normal, Bold };
 
 struct Cell {
     std::string text = " ";

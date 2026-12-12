@@ -24,9 +24,13 @@ def exercise(action):
     termios.tcsetwinsize(slave, (24, 80))
     original = termios.tcgetattr(slave)
     output = os.open(os.ttyname(slave), os.O_RDONLY) if action == "failure" else slave
+    env = dict(os.environ, TERM="vt100" if action == "keyboard_only" else "xterm",
+               COLORTERM="truecolor", NO_COLOR="" if action == "theme" else "1")
+    if action == "indexed":
+        env.update(TERM="xterm-256color", COLORTERM="", NO_COLOR="")
     try:
         with subprocess.Popen([sys.argv[1]], stdin=slave, stdout=output,
-                              stderr=subprocess.PIPE, env=dict(os.environ, TERM="vt100" if action == "keyboard_only" else "xterm")) as child:
+                              stderr=subprocess.PIPE, env=env) as child:
             try:
                 if action == "failure":
                     assert child.wait(timeout=3) == 1
@@ -65,9 +69,15 @@ def exercise(action):
                             time.sleep(0.01)
                         assert termios.tcgetattr(slave) == original
                         child.send_signal(signal.SIGCONT)
-                    if action == "focus":
+                    if action in ("focus", "theme", "indexed"):
+                        heading = b"\x1b[0;1;38;2;205;214;244mSONIT"
+                        assert (heading in frame) == (action == "theme")
+                        focus = b"\x1b[0;1;38;2;249;226;175m" if action == "theme" else b"\x1b[1m"
+                        if action == "indexed":
+                            assert b"\x1b[0;1;38;5;189mSONIT" in frame
+                            focus = b"\x1b[0;1;38;5;223m"
                         os.write(master, b"\t")
-                        assert read_until(master, b"\x1b[0m") == b"\x1b[24;1H\x1b[1mCtrl+C to exit\x1b[0m"
+                        assert read_until(master, b"\x1b[0m") == b"\x1b[24;1H" + focus + b"Ctrl+C to exit\x1b[0m"
                         os.write(master, b"\r")
                     elif action == "mouse":
                         # The old target is gone. The last visible footer cell is active.
@@ -92,5 +102,5 @@ def exercise(action):
         os.close(master)
 
 
-for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus"):
+for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus", "theme", "indexed"):
     exercise(scenario)

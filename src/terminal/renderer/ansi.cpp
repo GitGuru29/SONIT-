@@ -9,7 +9,7 @@ unsigned Frame::write(unsigned row, unsigned column, std::string_view text, Styl
 
 namespace {
 void append_row(std::string& output, unsigned row, unsigned columns,
-                const CellRow* before, const CellRow* after) {
+                const CellRow* before, const CellRow* after, ColorMode colors) {
     const Cell blank;
     // On fresh rows write internal spaces with the text in one run.
     if (!before && after) {
@@ -27,7 +27,7 @@ void append_row(std::string& output, unsigned row, unsigned columns,
                 positioned = true;
             }
             if (cell.style != style) {
-                output += cell.style == Style::Bold ? "\033[1m" : "\033[0m";
+                output += rendition(cell.style, colors);
                 style = cell.style;
             }
             output += cell.text;
@@ -42,7 +42,7 @@ void append_row(std::string& output, unsigned row, unsigned columns,
 
 std::string Frame::diff(const Frame* previous) const {
     std::string output;
-    if (!previous || rows_ != previous->rows_ || columns_ != previous->columns_) {
+    if (!previous || rows_ != previous->rows_ || columns_ != previous->columns_ || colors_ != previous->colors_) {
         output = "\033[0m\033[2J";
         previous = nullptr;
     }
@@ -52,11 +52,11 @@ std::string Frame::diff(const Frame* previous) const {
             auto old = previous->lines_.find(row);
             if (old != previous->lines_.end()) baseline = &old->second;
         }
-        append_row(output, row, columns_, baseline, &line);
+        append_row(output, row, columns_, baseline, &line, colors_);
     }
     if (previous) {
         for (const auto& [row, line] : previous->lines_) {
-            if (!lines_.contains(row)) append_row(output, row, columns_, &line, nullptr);
+            if (!lines_.contains(row)) append_row(output, row, columns_, &line, nullptr, colors_);
         }
     }
     return output;
