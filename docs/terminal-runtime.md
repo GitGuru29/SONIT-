@@ -10,7 +10,7 @@ This specification defines the Linux full-screen client. Phase 1 must run with a
 4. Wait for terminal input, a signal or worker wakeup, pending writable output, or the next deadline. Drain events in order and schedule one frame from the latest immutable snapshot. The default upper bound is 30 frames per second. A settled paused screen has no frame timer.
 5. On exit, EOF, a handled termination signal, or an exception, release artwork owned by the session, disable enabled input modes, reset styling, show the cursor, leave the alternate screen, and restore saved flags and termios. Attempt each cleanup independently if output has failed. Release the terminal before printing diagnostics.
 
-Signal handlers wake the loop through a self-pipe and set flags. The loop owns terminal I/O and cleanup. Before a handled job-control suspension, release the terminal and then stop. On resume, reacquire it, start a new graphics session, read dimensions again and invalidate the frame. SIGKILL and loss of the terminal can prevent cleanup.
+On Linux, block the handled signals and read them through signalfd in the event loop. The loop owns terminal I/O and cleanup. Before a handled job-control suspension, release the terminal and then stop. On resume, reacquire it, start a new graphics session, read dimensions again and invalidate the frame. SIGKILL and loss of the terminal can prevent cleanup.
 
 ## Frame and scene contract
 
