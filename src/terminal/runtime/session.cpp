@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "terminal/input/keyboard.hpp"
 
 #include <cerrno>
 #include <csignal>
@@ -110,9 +111,10 @@ struct Session {
 };
 
 bool await_suspend_or_exit(int signal_fd, Session& session) {
+    Keyboard keyboard;
     pollfd sources[] = {{signal_fd, POLLIN, 0}, {0, POLLIN, 0}};
     for (;;) {
-        if (poll(sources, 2, -1) < 0) {
+        if (poll(sources, 2, keyboard.timeout_ms(Keyboard::Clock::now())) < 0) {
             if (errno == EINTR) continue;
             fail("wait for terminal input");
         }
@@ -125,16 +127,18 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
                 return info.ssi_signo == SIGTSTP;
         }
         if (sources[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        char data[256];
+        std::string_view input;
         if (sources[1].revents & POLLIN) {
-            char data[256];
             auto count = read(0, data, sizeof(data));
             if (count < 0 && errno == EINTR) continue;
             if (count < 0) fail("read terminal input");
             if (count == 0) return false;
-            for (char key : std::string_view(data, count)) {
-                if (key == 3) return false;
-                if (key == 26) return true;
-            }
+            input = std::string_view(data, count);
+        }
+        for (const auto& event : keyboard.read(input, Keyboard::Clock::now())) {
+            if (event.key == Key::Interrupt) return false;
+            if (event.key == Key::Suspend) return true;
         }
     }
 }
