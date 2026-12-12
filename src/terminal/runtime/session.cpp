@@ -68,6 +68,7 @@ struct Dimensions {
 struct Session {
     explicit Session(DemoPlayback* fixture) : demo(fixture) {}
     DemoPlayback* demo;
+    KittyProbe graphics;
     std::optional<PlaybackSnapshot> last_playback;
     Dimensions viewport{};
     std::optional<Frame> presented;
@@ -111,7 +112,7 @@ struct Session {
     bool raw = false;
     bool screen = false;
 
-    void enter() {
+    void enter(bool plain, uint32_t query_id) {
         struct stat input{}, output{};
         const char* term = std::getenv("TERM");
         if (!isatty(0) || !isatty(1) || fstat(0, &input) || fstat(1, &output)
@@ -127,6 +128,10 @@ struct Session {
             fail("open terminal screen");
         mouse = supports_sgr_mouse();
         if (mouse && !emit("\033[?1006h\033[?1000h")) fail("enable mouse input");
+        std::string_view terminal = term ? term : "";
+        if (!plain && !terminal.empty() && terminal != "linux" && !terminal.starts_with("vt")
+            && !emit(graphics.begin(query_id, KittyProbe::Clock::now())))
+            fail("query terminal graphics");
         resize();
     }
 
@@ -144,6 +149,8 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
     for (;;) {
         auto now = Keyboard::Clock::now();
         int timeout = keyboard.timeout_ms(now);
+        int probe_timeout = session.graphics.timeout_ms(now);
+        if (probe_timeout >= 0 && (timeout < 0 || probe_timeout < timeout)) timeout = probe_timeout;
         if (session.demo && session.viewport.rows && session.viewport.columns) {
             auto state = session.demo->snapshot(now);
             if (!session.last_playback || state.elapsed != session.last_playback->elapsed ||
@@ -185,6 +192,8 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
                 }
                 if (key->key == Key::Enter && session.exit_focused && !session.hits.empty())
                     return false;
+            } else if (const auto* reply = std::get_if<GraphicsReply>(&event)) {
+                session.graphics.receive(*reply, KittyProbe::Clock::now());
             } else if (session.mouse) {
                 const auto& mouse = std::get<MouseEvent>(event);
                 if (mouse.action != MouseAction::Press || mouse.button != MouseButton::Left) continue;
@@ -198,13 +207,14 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
 }
 }
 
-void run_session(bool demo) {
+void run_session(bool demo, bool plain) {
     DemoPlayback fixture;
     Signals signals;
+    uint32_t query_id = static_cast<uint32_t>(getpid());
     for (;;) {
         {
             Session session(demo ? &fixture : nullptr);
-            session.enter();
+            session.enter(plain, ++query_id);
             if (!await_suspend_or_exit(signals.fd, session)) return;
         }
         raise(SIGSTOP);

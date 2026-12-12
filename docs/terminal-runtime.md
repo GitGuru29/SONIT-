@@ -69,3 +69,9 @@ Use a fake clock, scripted input bytes, immutable snapshots and a writer with co
 Launch `./build/sonit --demo` in a terminal. The fixture starts paused at 0:00 of a 4:38 track. Space or a left click on the transport toggles its clock. Resize the terminal during playback to move the transport and its hit region together. Ctrl+C exits. The fixture runs entirely in memory.
 
 Run `ctest --test-dir build --output-on-failure` after building. The deterministic clock test checks pause, resume, replay and the exact ANSI update at a one-second boundary. The pseudo-terminal test drives the executable through startup, keyboard playback, resize, mouse pause and terminal restoration.
+
+### Graphics capability and cover fallback
+
+The session sends a one-pixel direct RGB query and waits up to 300 ms through the input event loop. Only a matching OK reply enables graphics for that session. Errors and expired queries select ANSI output. Resuming from suspension starts a new query with a fresh ID. Pass `--plain` to skip graphics probing. [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
+
+In the demo, viewports of at least 58 columns and 9 rows show a Unicode record in the artwork area while cover pixels are unavailable. Smaller viewports give the space back to metadata and playback controls.

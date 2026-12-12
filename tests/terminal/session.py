@@ -1,6 +1,7 @@
 """Exercise the real SONIT entry point with an isolated pseudo-terminal."""
 import os
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -29,7 +30,12 @@ def exercise(action):
     if action == "indexed":
         env.update(TERM="xterm-256color", COLORTERM="", NO_COLOR="")
     try:
-        with subprocess.Popen([sys.argv[1]] + (["--demo"] if action == "demo" else []), stdin=slave, stdout=output,
+        args = [sys.argv[1]]
+        if action in ("demo", "probe_ok", "probe_error", "plain"):
+            args.append("--demo")
+        if action == "plain":
+            args.append("--plain")
+        with subprocess.Popen(args, stdin=slave, stdout=output,
                               stderr=subprocess.PIPE, env=env) as child:
             try:
                 if action == "failure":
@@ -40,6 +46,15 @@ def exercise(action):
                     assert b"SONIT" in frame and b"\x1b[24;1H" in frame
                     mouse_modes = b"\x1b[?1006h\x1b[?1000h"
                     assert (mouse_modes in frame) == (action != "keyboard_only")
+                    query = re.search(rb"\x1b_Ga=q,t=d,f=24,s=1,v=1,i=([0-9]+);AAAA\x1b\\", frame)
+                    assert bool(query) == (action not in ("keyboard_only", "plain"))
+                    if action in ("probe_ok", "probe_error", "plain"):
+                        assert "▄████▄".encode() in frame
+                        if query:
+                            status = b"OK" if action == "probe_ok" else b"EINVAL:unsupported"
+                            os.write(master, b"\x1b_Gi=" + query[1] + b";" + status + b"\x1b\\")
+                        os.write(master, b" ")
+                        assert b"[Space] Pause" in read_until(master, b"\x1b[0m")
                     if action in ("mouse", "keyboard_only"):
                         # Wheel, release, middle button and just outside the footer.
                         os.write(master, b"\x1b[<64;1;24M\x1b[<0;1;24m\x1b[<1;1;24M\x1b[<0;15;24M")
@@ -112,5 +127,5 @@ def exercise(action):
         os.close(master)
 
 
-for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus", "theme", "indexed", "demo"):
+for scenario in ("quit", "terminate", "suspend", "failure", "resize", "mouse", "keyboard_only", "focus", "theme", "indexed", "demo", "probe_ok", "probe_error", "plain"):
     exercise(scenario)

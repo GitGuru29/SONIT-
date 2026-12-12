@@ -18,6 +18,12 @@ int main() {
         if (delta != expected + "Ctrl+C to exit\033[0m")
             throw std::runtime_error("focus must repaint only the footer");
     }
+    PlayerView cover_view{"Mock track", "Artist", false, sonit::PlaybackSnapshot{"Mock track", "Artist", 0, 60, false}};
+    auto cover = compose_player(9, 58, ColorMode::Monochrome, cover_view);
+    auto compact = compose_player(9, 57, ColorMode::Monochrome, cover_view);
+    if (cover.frame.diff(nullptr).find("▄████▄") == std::string::npos ||
+        compact.frame.diff(nullptr).find("▄████▄") != std::string::npos)
+        throw std::runtime_error("artwork fallback layout");
     auto narrow = compose_player(2, 4, ColorMode::TrueColor, {});
     if (hit_test(narrow.hits, 3, 1) != Control::Exit || hit_test(narrow.hits, 4, 1))
         throw std::runtime_error("clipped footer hit region");

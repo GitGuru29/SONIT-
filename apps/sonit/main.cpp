@@ -5,13 +5,18 @@
 #include <string_view>
 
 int main(int argc, char** argv) {
-    bool demo = argc == 2 && std::string_view(argv[1]) == "--demo";
-    if (argc > 1 && !demo) {
-        std::cerr << "Usage: sonit [--demo]\n";
-        return 2;
+    bool demo = false, plain = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view option(argv[i]);
+        if (option == "--demo") demo = true;
+        else if (option == "--plain") plain = true;
+        else {
+            std::cerr << "Usage: sonit [--demo] [--plain]\n";
+            return 2;
+        }
     }
     try {
-        sonit::terminal::run_session(demo);
+        sonit::terminal::run_session(demo, plain);
     } catch (const std::exception& error) {
         std::cerr << "sonit: " << error.what() << '\n';
         return 1;

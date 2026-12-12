@@ -5,7 +5,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(sonit_input src/terminal/input/keyboard.cpp src/terminal/input/mouse.cpp)
+add_library(sonit_input src/terminal/input/keyboard.cpp src/terminal/input/mouse.cpp
+    src/terminal/graphics/kitty_probe.cpp)
 target_include_directories(sonit_input PUBLIC src)
 
 find_package(ICU REQUIRED COMPONENTS uc i18n)
@@ -24,6 +25,9 @@ target_link_libraries(sonit PRIVATE sonit_input sonit_layout ${TERMINFO_LIBRARY}
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(probe_test tests/unit/kitty_probe.cpp)
+    target_link_libraries(probe_test PRIVATE sonit_input)
+    add_test(NAME kitty_probe COMMAND probe_test)
     add_executable(demo_test tests/unit/demo_playback.cpp)
     target_link_libraries(demo_test PRIVATE sonit_layout)
     add_test(NAME demo_playback COMMAND demo_test)
