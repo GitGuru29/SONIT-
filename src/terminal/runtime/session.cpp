@@ -1,5 +1,7 @@
 #include "session.hpp"
-#include "terminal/layout/hit_map.hpp"
+#include "terminal/components/player.hpp"
+#include <optional>
+#include <utility>
 #include "terminal/input/keyboard.hpp"
 
 #include <cerrno>
@@ -64,8 +66,11 @@ struct Dimensions {
 
 struct Session {
     Dimensions viewport{};
+    std::optional<Frame> presented;
     HitMap hits;
+    ColorMode colors = terminal_colors();
     bool mouse = false;
+    bool exit_focused = false;
 
     void resize() {
         winsize size{};
@@ -73,21 +78,22 @@ struct Session {
         Dimensions next{size.ws_row, size.ws_col};
         if (next == viewport) return;
         viewport = next;
-        hits.clear();
-        HitMap next_hits;
-        if (!next.rows || !next.columns) return;
+        draw();
+    }
 
-        std::string frame = "\033[2J\033[H\033[1m";
-        frame += std::string_view("SONIT").substr(0, next.columns);
-        frame += "\033[0m";
-        if (next.rows > 1) {
-            frame += "\033[" + std::to_string(next.rows) + ";1H";
-            auto label = std::string_view("Ctrl+C to exit").substr(0, next.columns);
-            frame += label;
-            next_hits.push_back({0, next.rows-1, static_cast<int>(label.size()), 1, Control::Exit});
+    void draw() {
+        const auto next = viewport;
+        if (!next.rows || !next.columns) {
+            hits.clear();
+            presented.reset();
+            return;
         }
-        if (!emit(frame)) fail("draw terminal screen");
-        hits.swap(next_hits);
+
+        if (next.rows == 1) exit_focused = false;
+        auto scene = compose_player(next.rows, next.columns, colors, {{}, {}, exit_focused});
+        if (!emit(scene.frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
+        presented = std::move(scene.frame);
+        hits = std::move(scene.hits);
     }
 
     termios saved{};
@@ -151,6 +157,12 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
             if (const auto* key = std::get_if<KeyEvent>(&event)) {
                 if (key->key == Key::Interrupt) return false;
                 if (key->key == Key::Suspend) return true;
+                if (key->key == Key::Tab && !session.hits.empty()) {
+                    session.exit_focused = !session.exit_focused;
+                    session.draw();
+                }
+                if (key->key == Key::Enter && session.exit_focused && !session.hits.empty())
+                    return false;
             } else if (session.mouse) {
                 const auto& mouse = std::get<MouseEvent>(event);
                 if (mouse.action == MouseAction::Press && mouse.button == MouseButton::Left &&
