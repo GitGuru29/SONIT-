@@ -1,10 +1,14 @@
 #include "session.hpp"
+#include "terminal/layout/hit_map.hpp"
+#include "terminal/input/keyboard.hpp"
 
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <poll.h>
 #include <stdexcept>
+#include <string>
+#include <sys/ioctl.h>
 #include <string_view>
 #include <system_error>
 #include <sys/signalfd.h>
@@ -35,7 +39,7 @@ struct Signals {
     Signals() {
         sigset_t watched;
         sigemptyset(&watched);
-        for (auto sig : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP})
+        for (auto sig : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP, SIGWINCH})
             sigaddset(&watched, sig);
         fd = signalfd(-1, &watched, SFD_CLOEXEC);
         if (fd < 0) fail("signalfd");
@@ -52,7 +56,40 @@ struct Signals {
     }
 };
 
+struct Dimensions {
+    unsigned short rows{};
+    unsigned short columns{};
+    bool operator==(const Dimensions&) const = default;
+};
+
 struct Session {
+    Dimensions viewport{};
+    HitMap hits;
+    bool mouse = false;
+
+    void resize() {
+        winsize size{};
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) < 0) fail("read terminal dimensions");
+        Dimensions next{size.ws_row, size.ws_col};
+        if (next == viewport) return;
+        viewport = next;
+        hits.clear();
+        HitMap next_hits;
+        if (!next.rows || !next.columns) return;
+
+        std::string frame = "\033[2J\033[H\033[1m";
+        frame += std::string_view("SONIT").substr(0, next.columns);
+        frame += "\033[0m";
+        if (next.rows > 1) {
+            frame += "\033[" + std::to_string(next.rows) + ";1H";
+            auto label = std::string_view("Ctrl+C to exit").substr(0, next.columns);
+            frame += label;
+            next_hits.push_back({0, next.rows-1, static_cast<int>(label.size()), 1, Control::Exit});
+        }
+        if (!emit(frame)) fail("draw terminal screen");
+        hits.swap(next_hits);
+    }
+
     termios saved{};
     bool raw = false;
     bool screen = false;
@@ -69,39 +106,56 @@ struct Session {
         if (tcsetattr(0, TCSANOW, &settings) < 0) fail("enter raw mode");
         raw = true;
         screen = true;
-        if (!emit("\033[?1049h\033[?25l\033[H\033[1mSONIT\033[0m\r\nCtrl+C to exit"))
+        if (!emit("\033[?1049h\033[?25l"))
             fail("open terminal screen");
+        mouse = supports_sgr_mouse();
+        if (mouse && !emit("\033[?1006h\033[?1000h")) fail("enable mouse input");
+        resize();
     }
 
     ~Session() {
+        if (mouse) emit("\033[?1000l\033[?1006l");
         if (screen) emit("\033[0m\033[?25h\033[?1049l");
         if (raw)
             while (tcsetattr(0, TCSANOW, &saved) < 0 && errno == EINTR) {}
     }
 };
 
-bool await_suspend_or_exit(int signal_fd) {
+bool await_suspend_or_exit(int signal_fd, Session& session) {
+    Keyboard keyboard;
     pollfd sources[] = {{signal_fd, POLLIN, 0}, {0, POLLIN, 0}};
     for (;;) {
-        if (poll(sources, 2, -1) < 0) {
+        if (poll(sources, 2, keyboard.timeout_ms(Keyboard::Clock::now())) < 0) {
             if (errno == EINTR) continue;
             fail("wait for terminal input");
         }
         if (sources[0].revents & POLLIN) {
             signalfd_siginfo info{};
             if (read(signal_fd, &info, sizeof(info)) != sizeof(info)) fail("read signal");
-            return info.ssi_signo == SIGTSTP;
+            if (info.ssi_signo == SIGWINCH)
+                session.resize();
+            else
+                return info.ssi_signo == SIGTSTP;
         }
         if (sources[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+        char data[256];
+        std::string_view input;
         if (sources[1].revents & POLLIN) {
-            char data[256];
             auto count = read(0, data, sizeof(data));
             if (count < 0 && errno == EINTR) continue;
             if (count < 0) fail("read terminal input");
             if (count == 0) return false;
-            for (char key : std::string_view(data, count)) {
-                if (key == 3) return false;
-                if (key == 26) return true;
+            input = std::string_view(data, count);
+        }
+        for (const auto& event : keyboard.read(input, Keyboard::Clock::now())) {
+            if (const auto* key = std::get_if<KeyEvent>(&event)) {
+                if (key->key == Key::Interrupt) return false;
+                if (key->key == Key::Suspend) return true;
+            } else if (session.mouse) {
+                const auto& mouse = std::get<MouseEvent>(event);
+                if (mouse.action == MouseAction::Press && mouse.button == MouseButton::Left &&
+                    hit_test(session.hits, mouse.column, mouse.row) == Control::Exit)
+                    return false;
             }
         }
     }
@@ -114,7 +168,7 @@ void run_session() {
         {
             Session session;
             session.enter();
-            if (!await_suspend_or_exit(signals.fd)) return;
+            if (!await_suspend_or_exit(signals.fd, session)) return;
         }
         raise(SIGSTOP);
     }
