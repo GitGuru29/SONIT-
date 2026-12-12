@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <poll.h>
 #include <stdexcept>
+#include <string>
+#include <sys/ioctl.h>
 #include <string_view>
 #include <system_error>
 #include <sys/signalfd.h>
@@ -35,7 +37,7 @@ struct Signals {
     Signals() {
         sigset_t watched;
         sigemptyset(&watched);
-        for (auto sig : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP})
+        for (auto sig : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP, SIGWINCH})
             sigaddset(&watched, sig);
         fd = signalfd(-1, &watched, SFD_CLOEXEC);
         if (fd < 0) fail("signalfd");
@@ -52,7 +54,33 @@ struct Signals {
     }
 };
 
+struct Dimensions {
+    unsigned short rows{};
+    unsigned short columns{};
+    bool operator==(const Dimensions&) const = default;
+};
+
 struct Session {
+    Dimensions viewport{};
+
+    void resize() {
+        winsize size{};
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) < 0) fail("read terminal dimensions");
+        Dimensions next{size.ws_row, size.ws_col};
+        if (next == viewport) return;
+        viewport = next;
+        if (!next.rows || !next.columns) return;
+
+        std::string frame = "\033[2J\033[H\033[1m";
+        frame += std::string_view("SONIT").substr(0, next.columns);
+        frame += "\033[0m";
+        if (next.rows > 1) {
+            frame += "\033[" + std::to_string(next.rows) + ";1H";
+            frame += std::string_view("Ctrl+C to exit").substr(0, next.columns);
+        }
+        if (!emit(frame)) fail("draw terminal screen");
+    }
+
     termios saved{};
     bool raw = false;
     bool screen = false;
@@ -69,8 +97,9 @@ struct Session {
         if (tcsetattr(0, TCSANOW, &settings) < 0) fail("enter raw mode");
         raw = true;
         screen = true;
-        if (!emit("\033[?1049h\033[?25l\033[H\033[1mSONIT\033[0m\r\nCtrl+C to exit"))
+        if (!emit("\033[?1049h\033[?25l"))
             fail("open terminal screen");
+        resize();
     }
 
     ~Session() {
@@ -80,7 +109,7 @@ struct Session {
     }
 };
 
-bool await_suspend_or_exit(int signal_fd) {
+bool await_suspend_or_exit(int signal_fd, Session& session) {
     pollfd sources[] = {{signal_fd, POLLIN, 0}, {0, POLLIN, 0}};
     for (;;) {
         if (poll(sources, 2, -1) < 0) {
@@ -90,7 +119,10 @@ bool await_suspend_or_exit(int signal_fd) {
         if (sources[0].revents & POLLIN) {
             signalfd_siginfo info{};
             if (read(signal_fd, &info, sizeof(info)) != sizeof(info)) fail("read signal");
-            return info.ssi_signo == SIGTSTP;
+            if (info.ssi_signo == SIGWINCH)
+                session.resize();
+            else
+                return info.ssi_signo == SIGTSTP;
         }
         if (sources[1].revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
         if (sources[1].revents & POLLIN) {
@@ -114,7 +146,7 @@ void run_session() {
         {
             Session session;
             session.enter();
-            if (!await_suspend_or_exit(signals.fd)) return;
+            if (!await_suspend_or_exit(signals.fd, session)) return;
         }
         raise(SIGSTOP);
     }

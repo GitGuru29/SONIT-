@@ -9,8 +9,19 @@ import termios
 import time
 
 
+def read_until(master, suffix):
+    data = b""
+    deadline = time.monotonic() + 3
+    while not data.endswith(suffix):
+        remaining = deadline - time.monotonic()
+        assert remaining > 0 and select.select([master], [], [], remaining)[0], data
+        data += os.read(master, 4096)
+    return data
+
+
 def exercise(action):
     master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (24, 80))
     original = termios.tcgetattr(slave)
     output = os.open(os.ttyname(slave), os.O_RDONLY) if action == "failure" else slave
     try:
@@ -21,8 +32,20 @@ def exercise(action):
                     assert child.wait(timeout=3) == 1
                     assert b"open terminal screen" in child.stderr.read()
                 else:
-                    assert select.select([master], [], [], 3)[0]
-                    assert b"SONIT" in os.read(master, 1024)
+                    frame = read_until(master, b"Ctrl+C to exit")
+                    assert b"SONIT" in frame and b"\x1b[24;1H" in frame
+                    if action == "resize":
+                        termios.tcsetwinsize(slave, (1, 3))
+                        child.send_signal(signal.SIGWINCH)
+                        assert read_until(master, b"SON\x1b[0m").count(b"\x1b[2J") == 1
+                        child.send_signal(signal.SIGWINCH)
+                        assert not select.select([master], [], [], 0.1)[0]
+                        termios.tcsetwinsize(slave, (0, 0))
+                        child.send_signal(signal.SIGWINCH)
+                        assert not select.select([master], [], [], 0.1)[0]
+                        termios.tcsetwinsize(slave, (40, 100))
+                        child.send_signal(signal.SIGWINCH)
+                        assert b"\x1b[40;1H" in read_until(master, b"Ctrl+C to exit")
                     assert not termios.tcgetattr(slave)[3] & termios.ICANON
                     if action == "suspend":
                         child.send_signal(signal.SIGTSTP)
@@ -49,5 +72,5 @@ def exercise(action):
         os.close(master)
 
 
-for scenario in ("quit", "terminate", "suspend", "failure"):
+for scenario in ("quit", "terminate", "suspend", "failure", "resize"):
     exercise(scenario)
