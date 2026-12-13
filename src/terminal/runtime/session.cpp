@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "demo_cover.hpp"
 #include "application/demo_playback.hpp"
 #include "terminal/components/player.hpp"
 #include <optional>
@@ -66,9 +67,10 @@ struct Dimensions {
 };
 
 struct Session {
-    explicit Session(DemoPlayback* fixture) : demo(fixture) {}
+    Session(DemoPlayback* fixture, uint32_t image_id) : demo(fixture), cover(image_id) {}
     DemoPlayback* demo;
     KittyProbe graphics;
+    KittyCover cover;
     std::optional<PlaybackSnapshot> last_playback;
     Dimensions viewport{};
     std::optional<Frame> presented;
@@ -82,6 +84,7 @@ struct Session {
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) < 0) fail("read terminal dimensions");
         Dimensions next{size.ws_row, size.ws_col};
         if (next == viewport) return;
+        if (!emit(cover.place({}))) fail("hide cover");
         viewport = next;
         draw();
     }
@@ -96,13 +99,18 @@ struct Session {
 
         if (next.rows == 1) exit_focused = false;
         PlayerView view{{}, {}, exit_focused};
+        view.image_ready = cover.ready();
         if (demo) {
             view.playback = demo->snapshot(Keyboard::Clock::now());
             view.title = view.playback->title;
             view.artist = view.playback->artist;
         }
         auto scene = compose_player(next.rows, next.columns, colors, view);
-        if (!emit(scene.frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
+        if (!emit(scene.frame.diff(presented ? &*presented : nullptr,
+                                  graphics.support() == GraphicsSupport::Available))) fail("draw terminal screen");
+        if (scene.cover && graphics.support() == GraphicsSupport::Available &&
+            !emit(cover.upload(cover_sha256, cover_png_base64))) fail("upload cover");
+        if (!emit(cover.place(scene.cover))) fail("place cover");
         presented = std::move(scene.frame);
         hits = std::move(scene.hits);
         last_playback = view.playback;
@@ -136,6 +144,7 @@ struct Session {
     }
 
     ~Session() {
+        emit(cover.release());
         if (mouse) emit("\033[?1000l\033[?1006l");
         if (screen) emit("\033[0m\033[?25h\033[?1049l");
         if (raw)
@@ -194,6 +203,8 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
                     return false;
             } else if (const auto* reply = std::get_if<GraphicsReply>(&event)) {
                 session.graphics.receive(*reply, KittyProbe::Clock::now());
+                session.cover.receive(*reply);
+                session.draw();
             } else if (session.mouse) {
                 const auto& mouse = std::get<MouseEvent>(event);
                 if (mouse.action != MouseAction::Press || mouse.button != MouseButton::Left) continue;
@@ -213,7 +224,8 @@ void run_session(bool demo, bool plain) {
     uint32_t query_id = static_cast<uint32_t>(getpid());
     for (;;) {
         {
-            Session session(demo ? &fixture : nullptr);
+            uint32_t image_id = query_id | 0x80000000u;
+            Session session(demo ? &fixture : nullptr, image_id);
             session.enter(plain, ++query_id);
             if (!await_suspend_or_exit(signals.fd, session)) return;
         }

@@ -40,10 +40,17 @@ void append_row(std::string& output, unsigned row, unsigned columns,
 }
 }
 
-std::string Frame::diff(const Frame* previous) const {
+std::string Frame::diff(const Frame* previous, bool preserve_images) const {
     std::string output;
     if (!previous || rows_ != previous->rows_ || columns_ != previous->columns_ || colors_ != previous->colors_) {
-        output = "\033[0m\033[2J";
+        output = "\033[0m";
+        if (preserve_images) {
+            // ED 2 also drops Kitty's resident image data.
+            for (unsigned row = 1; row <= rows_; ++row)
+                output += "\033[" + std::to_string(row) + ";1H\033[2K";
+        } else {
+            output += "\033[2J";
+        }
         previous = nullptr;
     }
     for (const auto& [row, line] : lines_) {

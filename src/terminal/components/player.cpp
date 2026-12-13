@@ -1,4 +1,5 @@
 #include "player.hpp"
+#include <algorithm>
 
 namespace sonit::terminal {
 namespace {
@@ -41,8 +42,12 @@ PlayerScene compose_player(unsigned rows, unsigned columns, ColorMode colors, Pl
     PlayerScene scene{Frame(rows, columns, colors), {}};
     brand_header(scene.frame);
     const bool show_cover = view.playback && columns >= 58 && rows >= 9;
-    track_metadata(scene.frame, rows, show_cover ? columns - 18 : columns, view);
     if (show_cover) {
+        unsigned height = std::min({20u, rows - 2, (columns - 30) / 4});
+        scene.cover = ImageArea{columns - 2 * height - 2, 1, 2 * height, height};
+    }
+    track_metadata(scene.frame, rows, show_cover ? scene.cover->column - 2 : columns, view);
+    if (show_cover && !view.image_ready) {
         // Keep the transport and metadata in the left pane.
         unsigned x = columns - 16;
         scene.frame.write(1, x, "    ▄████▄", Style::Secondary);

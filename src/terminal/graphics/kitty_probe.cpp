@@ -8,8 +8,16 @@ std::optional<GraphicsReply> parse_graphics_reply(std::string_view apc) {
     uint32_t id{};
     const auto end = apc.data() + apc.size();
     auto [next, ec] = std::from_chars(apc.data(), end, id);
-    if (ec != std::errc{} || !id || next == end || *next != ';' || next + 1 == end) return {};
-    return GraphicsReply{id, std::string_view(next + 1, end) == "OK"};
+    if (ec != std::errc{} || !id || next == end) return {};
+    if (std::string_view(next, end).starts_with(",p=")) {
+        uint32_t placement{};
+        auto parsed = std::from_chars(next + 3, end, placement);
+        if (parsed.ec != std::errc{}) return {};
+        next = parsed.ptr;
+    }
+    if (next == end || *next != ';' || next + 1 == end) return {};
+    std::string_view status(next + 1, end);
+    return GraphicsReply{id, status == "OK", status.starts_with("ENOENT")};
 }
 
 std::string KittyProbe::begin(uint32_t id, Clock::time_point now) {

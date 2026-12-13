@@ -10,6 +10,7 @@ namespace sonit::terminal {
 struct GraphicsReply {
     uint32_t image_id;
     bool ok;
+    bool missing{};
     bool operator==(const GraphicsReply&) const = default;
 };
 
