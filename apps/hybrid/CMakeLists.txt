@@ -37,6 +37,16 @@ target_link_libraries(hybrid-smoke PRIVATE
     PkgConfig::MPV)
 target_compile_options(hybrid-smoke PRIVATE -Wall -Wextra -Wpedantic)
 
+add_executable(hybrid-player-smoke
+    src/player_smoke.cpp
+    src/player.cpp
+    src/sidecar.cpp)
+target_include_directories(hybrid-player-smoke PRIVATE src)
+target_link_libraries(hybrid-player-smoke PRIVATE
+    nlohmann_json::nlohmann_json
+    PkgConfig::MPV)
+target_compile_options(hybrid-player-smoke PRIVATE -Wall -Wextra -Wpedantic)
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter)
@@ -46,5 +56,12 @@ if(BUILD_TESTING)
                 --python ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
                 --query "")
+        add_test(NAME hybrid_player_smoke
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_smoke.py
+                $<TARGET_FILE:hybrid-player-smoke>
+                ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
+                ${Python3_EXECUTABLE})
+        set_tests_properties(hybrid_player_smoke PROPERTIES TIMEOUT 60)
     endif()
 endif()

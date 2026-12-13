@@ -62,9 +62,10 @@ Ctrl+C quits. The full runtime contract is in
 ## Hybrid player scaffold
 
 `apps/hybrid` is independent of the main build. It pairs a persistent Python
-data sidecar with a C++ POSIX-pipe bridge, and links libmpv for the audio
-stage. It currently indexes a local audio library by filesystem path; the
-resolver is a deliberate seam for a future provider module.
+data sidecar with a C++ POSIX-pipe bridge and a libmpv playback engine with
+queue transitions, EOF auto-advance, and next-track pre-fetch. It currently
+indexes a local audio library by filesystem path; the resolver is a deliberate
+seam for a future provider module.
 
 ```bash
 cmake -S apps/hybrid -B build/hybrid
