@@ -228,6 +228,17 @@ bool Player::has_track() const {
     return !queue_.empty();
 }
 
+std::vector<Track> Player::queue() const {
+    std::lock_guard lock(mutex_);
+    return queue_;
+}
+
+std::optional<std::size_t> Player::current_index() const {
+    std::lock_guard lock(mutex_);
+    if (queue_.empty()) return std::nullopt;
+    return index_;
+}
+
 void Player::set_on_track_started(
     std::function<void(const Track&)> callback) {
     std::lock_guard lock(mutex_);

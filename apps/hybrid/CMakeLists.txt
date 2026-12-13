@@ -47,6 +47,20 @@ target_link_libraries(hybrid-player-smoke PRIVATE
     PkgConfig::MPV)
 target_compile_options(hybrid-player-smoke PRIVATE -Wall -Wextra -Wpedantic)
 
+if(HYBRID_BUILD_UI)
+    add_executable(hybrid-ui
+        src/ui_main.cpp
+        src/ui.cpp
+        src/player.cpp
+        src/sidecar.cpp)
+    target_include_directories(hybrid-ui PRIVATE src)
+    target_link_libraries(hybrid-ui PRIVATE
+        nlohmann_json::nlohmann_json
+        PkgConfig::MPV
+        component)
+    target_compile_options(hybrid-ui PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter)
@@ -63,5 +77,14 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
                 ${Python3_EXECUTABLE})
         set_tests_properties(hybrid_player_smoke PROPERTIES TIMEOUT 60)
+        if(HYBRID_BUILD_UI)
+            add_test(NAME hybrid_ui_smoke
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_smoke.py
+                    $<TARGET_FILE:hybrid-ui>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
+                    ${Python3_EXECUTABLE})
+            set_tests_properties(hybrid_ui_smoke PROPERTIES TIMEOUT 60)
+        endif()
     endif()
 endif()

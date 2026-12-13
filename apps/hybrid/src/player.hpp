@@ -80,6 +80,10 @@ public:
     PlayerState state() const;
     bool has_track() const;
 
+    // Snapshot of the queue and the index of the current track, for the UI.
+    std::vector<Track> queue() const;
+    std::optional<std::size_t> current_index() const;
+
     void set_on_track_started(std::function<void(const Track&)> callback);
     void set_on_finished(std::function<void()> callback);
     void set_on_error(std::function<void(const std::string&)> callback);

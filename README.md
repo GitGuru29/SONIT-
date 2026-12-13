@@ -62,16 +62,19 @@ Ctrl+C quits. The full runtime contract is in
 ## Hybrid player scaffold
 
 `apps/hybrid` is independent of the main build. It pairs a persistent Python
-data sidecar with a C++ POSIX-pipe bridge and a libmpv playback engine with
-queue transitions, EOF auto-advance, and next-track pre-fetch. It currently
-indexes a local audio library by filesystem path; the resolver is a deliberate
-seam for a future provider module.
+data sidecar with a C++ POSIX-pipe bridge, a libmpv playback engine with queue
+transitions, EOF auto-advance, next-track pre-fetch, and an FTXUI three-pane
+interface. It currently indexes a local audio library by filesystem path; the
+resolver is a deliberate seam for a future provider module.
 
 ```bash
 cmake -S apps/hybrid -B build/hybrid
-cmake --build build/hybrid --target hybrid-smoke -j
+cmake --build build/hybrid --target hybrid-ui -j
 ctest --test-dir build/hybrid --output-on-failure
 ```
 
-See [`apps/hybrid/README.md`](apps/hybrid/README.md) for the wire protocol and
-options.
+Run it with `SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-ui
+apps/hybrid/backend.py`.
+
+See [`apps/hybrid/README.md`](apps/hybrid/README.md) for keys, the wire
+protocol, and options.

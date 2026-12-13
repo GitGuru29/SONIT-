@@ -1,9 +1,9 @@
 # SONIT hybrid player scaffold
 
 A standalone C++/Python player stack: a persistent Python data sidecar, a
-POSIX-pipe JSON bridge in C++, and (once Phase 5 lands) an FTXUI interface.
-It is deliberately separate from the existing SONIT terminal client, so the
-root `CMakeLists.txt` and its tests are untouched.
+POSIX-pipe JSON bridge in C++, and an FTXUI three-pane interface. It is
+deliberately separate from the existing SONIT terminal client, so the root
+`CMakeLists.txt` and its tests are untouched.
 
 ## What is here
 
@@ -13,12 +13,12 @@ root `CMakeLists.txt` and its tests are untouched.
 | `backend.py` | 2 | Line-delimited JSON sidecar over the local audio library |
 | `src/sidecar.*` | 3 | `fork`/`dup2`/`execvp`, id-matched request/response bridge |
 | `src/player.*` | 4 | libmpv event thread, queue, EOF advance, 75% pre-fetch |
+| `src/ui.*` | 5 | FTXUI panes, async search worker, player event bridge |
+| `src/ui_main.cpp` | 5 | `hybrid-ui` entry point |
 | `src/main.cpp` | 6 | Smoke harness: ping, search, resolve without a UI |
 | `src/player_smoke.cpp` | 6 | Headless playback harness (`ao=null`) |
 | `tests/player_smoke.py` | 4 | Generated tones; asserts auto-advance and pre-fetch |
-
-The UI (Phase 5) is not built yet; `HYBRID_BUILD_UI` only fetches FTXUI so the
-option is ready.
+| `tests/ui_smoke.py` | 5 | Pseudo-terminal test: paint, play, quit |
 
 ## Build
 
@@ -30,6 +30,34 @@ ctest --test-dir build/hybrid --output-on-failure
 
 FTXUI is fetched only when `HYBRID_BUILD_UI=ON` (the default). Skip the clone
 while working on the backend with `-DHYBRID_BUILD_UI=OFF`.
+
+## Run the interface
+
+```bash
+SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-ui apps/hybrid/backend.py
+```
+
+`hybrid-ui` takes an optional backend path and the flags `--python`,
+`--ao DRIVER`, and `--speed FACTOR`. The interface fills the library list on
+startup with an empty search.
+
+Keys:
+
+| Key | Action |
+| --- | --- |
+| `/` | focus the search box |
+| `Enter` (in search) | run the search |
+| `Esc` | leave the search box |
+| `Tab` | cycle focus |
+| `Up` / `Down` | move through results |
+| `Enter` (in results) | play the selected track and queue the rest |
+| `Space` | play/pause |
+| `n` | next track |
+| `q` | quit (when the search box is not focused) |
+| `Ctrl+C` | quit from anywhere |
+
+The top pane is the search input, the middle is the library/queue, and the
+bottom bar shows the current title, artist, progress and playback state.
 
 ## Run the smoke harnesses
 
@@ -75,6 +103,31 @@ event thread. Keep them short and hand work back to the UI loop.
 The headless test writes two WAV tones into a temporary library and asserts
 that both tracks start, the second is pre-fetched, and the queue finishes. It
 runs with `ao=null`, so it needs no sound card.
+
+## Interface
+
+`Ui` owns the sidecar and the player. Two helper threads keep the interface
+responsive:
+
+- The search thread waits for a query, calls the sidecar's `search` command,
+  and hands the result back through a version counter.
+- The ticker posts a redraw four times a second while a track is playing, so
+  the progress gauge advances between player callbacks.
+
+Player callbacks and the search thread only call `ScreenInteractive::PostEvent`;
+shared lists are copied under a mutex and applied on the interface thread.
+Quitting stops the ticker, clears the player callbacks, stops the player and
+the sidecar, and only then joins the search thread. Stopping the sidecar first
+makes an in-flight search fail fast instead of holding up shutdown.
+
+Starting a track (`Enter` in the results) calls `Player::set_queue` on the
+interface thread. Local files resolve immediately; a provider with network
+latency should move that call behind a worker like the search thread.
+
+`tests/ui_smoke.py` drives the real binary through a pseudo-terminal: it waits
+for the list to paint, presses `Enter` to start a generated tone, waits for
+the `Playing` state, and sends `q`. It uses `ao=null`, so it needs no audio
+device.
 
 ## Wire protocol
 
