@@ -12,10 +12,13 @@ root `CMakeLists.txt` and its tests are untouched.
 | `CMakeLists.txt` | 1 | FetchContent FTXUI, system libmpv, nlohmann-json |
 | `backend.py` | 2 | Line-delimited JSON sidecar over the local audio library |
 | `src/sidecar.*` | 3 | `fork`/`dup2`/`execvp`, id-matched request/response bridge |
+| `src/player.*` | 4 | libmpv event thread, queue, EOF advance, 75% pre-fetch |
 | `src/main.cpp` | 6 | Smoke harness: ping, search, resolve without a UI |
+| `src/player_smoke.cpp` | 6 | Headless playback harness (`ao=null`) |
+| `tests/player_smoke.py` | 4 | Generated tones; asserts auto-advance and pre-fetch |
 
-libmpv is linked now so Phase 4 can drop in without a build-system change. It
-is not called yet.
+The UI (Phase 5) is not built yet; `HYBRID_BUILD_UI` only fetches FTXUI so the
+option is ready.
 
 ## Build
 
@@ -28,15 +31,50 @@ ctest --test-dir build/hybrid --output-on-failure
 FTXUI is fetched only when `HYBRID_BUILD_UI=ON` (the default). Skip the clone
 while working on the backend with `-DHYBRID_BUILD_UI=OFF`.
 
-## Run the smoke harness
+## Run the smoke harnesses
 
-Point it at a library and a query. With no `SONIT_LIBRARY` it indexes
-`~/Music`; a missing directory simply yields zero tracks.
+Sidecar only: point it at a library and a query. With no `SONIT_LIBRARY` it
+indexes `~/Music`; a missing directory simply yields zero tracks.
 
 ```bash
 SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-smoke \
     apps/hybrid/backend.py --query "something"
 ```
+
+Playback, through libmpv, with no audio device:
+
+```bash
+SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-player-smoke \
+    apps/hybrid/backend.py --query "something" --ao null --speed 2
+```
+
+Drop `--ao null` to use the normal audio output. `--timeout` and `--limit`
+bound the run. The harness prints `[start]`, `[prefetch]`, `[finished]`, and a
+final `[state]` line.
+
+## Playback engine
+
+`Player` owns one libmpv handle (`vid=no`, `idle=yes`, `ytdl=no`) and a queue.
+Its event thread is the only reader of mpv events:
+
+- `time-pos`, `duration`, `pause`, `idle-active` and `media-title` are observed
+  and folded into `PlayerState`.
+- On `MPV_EVENT_END_FILE` with reason EOF, the queue advances. The last track
+  ends with the `on_finished` callback.
+- When the current track passes 75% of its duration, a worker thread calls the
+  resolver for the next track and stores the URL against that track's id.
+  `advance_to_next` consumes a matching URL, so the transition does not block
+  on resolution. A miss falls back to resolving synchronously.
+- `resolve_track` uses an optional `Resolver` override, else the sidecar's
+  `resolve` command. The engine never calls yt-dlp or any extraction tool.
+
+Callbacks (`on_track_started`, `on_finished`, `on_error`, `on_prefetched`) run
+on player threads: `on_prefetched` on the pre-fetch worker, the rest on the
+event thread. Keep them short and hand work back to the UI loop.
+
+The headless test writes two WAV tones into a temporary library and asserts
+that both tracks start, the second is pre-fetched, and the queue finishes. It
+runs with `ao=null`, so it needs no sound card.
 
 ## Wire protocol
 
