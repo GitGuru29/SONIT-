@@ -11,7 +11,7 @@ target_include_directories(sonit_input PUBLIC src)
 
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 add_library(sonit_layout src/terminal/layout/cell_row.cpp src/terminal/renderer/ansi.cpp
-    src/terminal/theme/theme.cpp src/terminal/components/player.cpp)
+    src/terminal/theme/theme.cpp src/terminal/components/player.cpp src/terminal/components/palette.cpp)
 target_include_directories(sonit_layout PUBLIC src)
 target_link_libraries(sonit_layout PRIVATE ICU::uc ICU::i18n)
 
@@ -35,6 +35,9 @@ target_link_libraries(sonit PRIVATE sonit_input sonit_layout ${TERMINFO_LIBRARY}
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(palette_test tests/unit/palette.cpp)
+    target_link_libraries(palette_test PRIVATE sonit_layout)
+    add_test(NAME command_palette COMMAND palette_test)
     add_executable(probe_test tests/unit/kitty_probe.cpp)
     target_link_libraries(probe_test PRIVATE sonit_input)
     add_test(NAME kitty_probe COMMAND probe_test)

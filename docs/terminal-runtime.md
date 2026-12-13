@@ -79,3 +79,7 @@ In the demo, viewports of at least 58 columns and 9 rows show a Unicode record i
 ### Demo cover placement
 
 The executable embeds the original 400 × 400 PNG for *Midnight Architecture*. Its SHA-256 identifies the single cover held by the demo session. When the panel fits and Kitty acknowledges the probe, SONIT uploads the PNG in base64 chunks. The Unicode record stays visible until the upload succeeds. Resizing deletes the old placement, repaints the text and places the same image ID in the new rectangle. Shrinking the window below the artwork breakpoint hides the placement and retains the image for the next expansion. A missing-image reply triggers one fresh upload. Exit and suspension release the terminal image.
+
+### Command palette and keyboard help
+
+Press `/` to open the palette or `?` for help. Type part of a command name, use Up and Down to select it, and press Enter or click its row to run it. The palette ranks recently used commands first. Playback actions follow the current demo state. Escape returns to the player. Choosing Quit from the palette opens a confirmation.

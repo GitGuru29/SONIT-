@@ -41,6 +41,12 @@ void exit_footer(PlayerScene& scene, unsigned row, bool focused) {
 PlayerScene compose_player(unsigned rows, unsigned columns, ColorMode colors, PlayerView view) {
     PlayerScene scene{Frame(rows, columns, colors), {}};
     brand_header(scene.frame);
+    if (columns >= 40 && rows > 1) {
+        auto width = scene.frame.write(0, columns - 20, "/ Commands", Style::Secondary);
+        scene.hits.push_back({static_cast<int>(columns - 20), 0, static_cast<int>(width), 1, Control::Commands});
+        width = scene.frame.write(0, columns - 7, "? Help", Style::Secondary);
+        scene.hits.push_back({static_cast<int>(columns - 7), 0, static_cast<int>(width), 1, Control::Help});
+    }
     const bool show_cover = view.playback && columns >= 58 && rows >= 9;
     if (show_cover) {
         unsigned height = std::min({20u, rows - 2, (columns - 30) / 4});
