@@ -1,4 +1,5 @@
 #include "player.hpp"
+#include <algorithm>
 
 namespace sonit::terminal {
 namespace {
@@ -40,9 +41,19 @@ void exit_footer(PlayerScene& scene, unsigned row, bool focused) {
 PlayerScene compose_player(unsigned rows, unsigned columns, ColorMode colors, PlayerView view) {
     PlayerScene scene{Frame(rows, columns, colors), {}};
     brand_header(scene.frame);
+    if (columns >= 40 && rows > 1) {
+        auto width = scene.frame.write(0, columns - 20, "/ Commands", Style::Secondary);
+        scene.hits.push_back({static_cast<int>(columns - 20), 0, static_cast<int>(width), 1, Control::Commands});
+        width = scene.frame.write(0, columns - 7, "? Help", Style::Secondary);
+        scene.hits.push_back({static_cast<int>(columns - 7), 0, static_cast<int>(width), 1, Control::Help});
+    }
     const bool show_cover = view.playback && columns >= 58 && rows >= 9;
-    track_metadata(scene.frame, rows, show_cover ? columns - 18 : columns, view);
     if (show_cover) {
+        unsigned height = std::min({20u, rows - 2, (columns - 30) / 4});
+        scene.cover = ImageArea{columns - 2 * height - 2, 1, 2 * height, height};
+    }
+    track_metadata(scene.frame, rows, show_cover ? scene.cover->column - 2 : columns, view);
+    if (show_cover && !view.image_ready) {
         // Keep the transport and metadata in the left pane.
         unsigned x = columns - 16;
         scene.frame.write(1, x, "    ▄████▄", Style::Secondary);

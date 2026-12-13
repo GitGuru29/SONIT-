@@ -1,6 +1,7 @@
 #include "session.hpp"
+#include "demo_cover.hpp"
 #include "application/demo_playback.hpp"
-#include "terminal/components/player.hpp"
+#include "terminal/components/palette.hpp"
 #include <optional>
 #include <utility>
 #include "terminal/input/keyboard.hpp"
@@ -66,13 +67,39 @@ struct Dimensions {
 };
 
 struct Session {
-    explicit Session(DemoPlayback* fixture) : demo(fixture) {}
+    Session(DemoPlayback* fixture, uint32_t image_id) : demo(fixture), cover(image_id) {}
     DemoPlayback* demo;
     KittyProbe graphics;
+    KittyCover cover;
     std::optional<PlaybackSnapshot> last_playback;
     Dimensions viewport{};
     std::optional<Frame> presented;
     HitMap hits;
+    Palette palette;
+
+    bool playing() const { return demo && demo->snapshot(Keyboard::Clock::now()).playing; }
+
+    bool activate(Control action) {
+        bool from_palette = palette.mode == Overlay::Palette;
+        if (from_palette && action != Control::Back) palette.remember(action);
+        switch (action) {
+        case Control::Exit:
+            if (!from_palette) return true;
+            palette.open(Overlay::ConfirmExit);
+            break;
+        case Control::ConfirmExit: return true;
+        case Control::TogglePlayback:
+            if (demo) demo->toggle(Keyboard::Clock::now());
+            palette.open(Overlay::Closed);
+            break;
+        case Control::Commands: palette.open(Overlay::Palette); break;
+        case Control::Help: palette.open(Overlay::Help); break;
+        case Control::Back: palette.open(Overlay::Closed); break;
+        }
+        draw();
+        return false;
+    }
+
     ColorMode colors = terminal_colors();
     bool mouse = false;
     bool exit_focused = false;
@@ -82,6 +109,7 @@ struct Session {
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) < 0) fail("read terminal dimensions");
         Dimensions next{size.ws_row, size.ws_col};
         if (next == viewport) return;
+        if (!emit(cover.place({}))) fail("hide cover");
         viewport = next;
         draw();
     }
@@ -96,13 +124,20 @@ struct Session {
 
         if (next.rows == 1) exit_focused = false;
         PlayerView view{{}, {}, exit_focused};
+        view.image_ready = cover.ready();
         if (demo) {
             view.playback = demo->snapshot(Keyboard::Clock::now());
             view.title = view.playback->title;
             view.artist = view.playback->artist;
         }
-        auto scene = compose_player(next.rows, next.columns, colors, view);
-        if (!emit(scene.frame.diff(presented ? &*presented : nullptr))) fail("draw terminal screen");
+        auto scene = palette.mode == Overlay::Closed
+            ? compose_player(next.rows, next.columns, colors, view)
+            : palette.compose(next.rows, next.columns, colors, demo != nullptr, playing());
+        if (!emit(scene.frame.diff(presented ? &*presented : nullptr,
+                                  graphics.support() == GraphicsSupport::Available))) fail("draw terminal screen");
+        if (scene.cover && graphics.support() == GraphicsSupport::Available &&
+            !emit(cover.upload(cover_sha256, cover_png_base64))) fail("upload cover");
+        if (!emit(cover.place(scene.cover))) fail("place cover");
         presented = std::move(scene.frame);
         hits = std::move(scene.hits);
         last_playback = view.playback;
@@ -136,6 +171,7 @@ struct Session {
     }
 
     ~Session() {
+        emit(cover.release());
         if (mouse) emit("\033[?1000l\033[?1006l");
         if (screen) emit("\033[0m\033[?25h\033[?1049l");
         if (raw)
@@ -184,6 +220,17 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
             if (const auto* key = std::get_if<KeyEvent>(&event)) {
                 if (key->key == Key::Interrupt) return false;
                 if (key->key == Key::Suspend) return true;
+                if (session.palette.mode != Overlay::Closed) {
+                    auto action = session.palette.key(*key, session.demo != nullptr, session.playing());
+                    if (action) {
+                        if (session.activate(*action)) return false;
+                    } else session.draw();
+                    continue;
+                }
+                if (key->key == Key::Text && (key->text == "/" || key->text == "?")) {
+                    session.activate(key->text == "/" ? Control::Commands : Control::Help);
+                    continue;
+                }
                 if (session.demo && key->key == Key::Text && key->text == " ")
                     session.demo->toggle(Keyboard::Clock::now());
                 if (key->key == Key::Tab && !session.hits.empty()) {
@@ -194,13 +241,13 @@ bool await_suspend_or_exit(int signal_fd, Session& session) {
                     return false;
             } else if (const auto* reply = std::get_if<GraphicsReply>(&event)) {
                 session.graphics.receive(*reply, KittyProbe::Clock::now());
+                session.cover.receive(*reply);
+                session.draw();
             } else if (session.mouse) {
                 const auto& mouse = std::get<MouseEvent>(event);
                 if (mouse.action != MouseAction::Press || mouse.button != MouseButton::Left) continue;
                 auto control = hit_test(session.hits, mouse.column, mouse.row);
-                if (control == Control::Exit) return false;
-                if (control == Control::TogglePlayback && session.demo)
-                    session.demo->toggle(Keyboard::Clock::now());
+                if (control && session.activate(*control)) return false;
             }
         }
     }
@@ -213,7 +260,8 @@ void run_session(bool demo, bool plain) {
     uint32_t query_id = static_cast<uint32_t>(getpid());
     for (;;) {
         {
-            Session session(demo ? &fixture : nullptr);
+            uint32_t image_id = query_id | 0x80000000u;
+            Session session(demo ? &fixture : nullptr, image_id);
             session.enter(plain, ++query_id);
             if (!await_suspend_or_exit(signals.fd, session)) return;
         }

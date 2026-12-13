@@ -1,0 +1,7 @@
+#pragma once
+#include <string_view>
+
+namespace sonit::terminal {
+inline constexpr std::string_view cover_sha256 = "@cover_sha256@";
+inline constexpr std::string_view cover_png_base64 = "@cover_base64@";
+}

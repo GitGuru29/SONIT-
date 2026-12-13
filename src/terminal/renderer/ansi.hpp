@@ -12,7 +12,7 @@ public:
 
     // A null baseline requests a full repaint. The caller commits this frame
     // only after the entire returned byte string reaches the terminal.
-    std::string diff(const Frame* previous) const;
+    std::string diff(const Frame* previous, bool preserve_images = false) const;
 
 private:
     unsigned rows_, columns_;
