@@ -11,7 +11,8 @@ deliberately separate from the existing SONIT terminal client, so the root
 | --- | --- | --- |
 | `CMakeLists.txt` | 1 | FetchContent FTXUI, system libmpv, nlohmann-json |
 | `backend.py` | 2 | Concurrent line-delimited JSON sidecar with plug-in providers |
-| `providers/` | 2 | Plug-in providers: `subsonic.py`, `jellyfin.py`, `local.py` |
+| `google_login.py` | 8 | Interactive Google OAuth 2.0 PKCE sign-in CLI (`0600` token store) |
+| `providers/` | 2/8 | Plug-in providers: `youtube_music.py`, `google_auth.py`, `mpris.py`, `subsonic.py`, `jellyfin.py`, `local.py` |
 | `src/sidecar.*` | 3 | `fork`/`dup2`/`execvp`, id-matched request/response bridge |
 | `src/player.*` | 4 | libmpv event thread, non-blocking load worker, queue, EOF advance, 75% pre-fetch |
 | `src/ui.*` | 5 | FTXUI panes, async search worker, player event bridge |
@@ -21,6 +22,7 @@ deliberately separate from the existing SONIT terminal client, so the root
 | `tests/player_smoke.py` | 4 | Generated tones; asserts auto-advance and pre-fetch |
 | `tests/ui_smoke.py` | 5 | Pseudo-terminal test: paint, play, quit |
 | `tests/providers_smoke.py` | 7 | Mock Subsonic/Navidrome & Jellyfin HTTP streaming tests |
+| `tests/youtube_music_smoke.py` | 8 | Mock Google OAuth PKCE, YouTube Data API v3, handoff & MPRIS tests |
 
 ## Build
 
@@ -58,6 +60,23 @@ SONIT_JELLYFIN_API_KEY="your-api-key" \
 ./build/hybrid/hybrid-ui apps/hybrid/backend.py
 ```
 
+Google / YouTube Music Companion (official YouTube Data API v3 + official player handoff + Linux MPRIS):
+
+1. Create a **Desktop App** OAuth 2.0 Client ID in Google Cloud Console with the **YouTube Data API v3** enabled, and save the JSON to `~/.config/sonit/google_client_secret.json` (or pass `--client-secrets` / `SONIT_GOOGLE_CLIENT_ID` + `SONIT_GOOGLE_CLIENT_SECRET`).
+2. Sign in once in your browser:
+
+```bash
+python3 apps/hybrid/google_login.py login
+```
+
+3. Launch `hybrid-ui` (automatically picks up `~/.config/sonit/google_tokens.json`, or force with `SONIT_PROVIDER=youtube_music`):
+
+```bash
+./build/hybrid/hybrid-ui apps/hybrid/backend.py
+```
+
+Your **Liked Songs** load on startup. Press `p` for your **Playlists**, `l` for **Liked Songs**, `/` to search YouTube Music, `Enter` to open the track in the official YouTube Music web player / PWA, and `Space` / `n` / `b` to control playback via Linux MPRIS (`playerctl`).
+
 ### Provider configuration
 
 `backend.py` auto-selects a provider from environment variables (override with
@@ -65,7 +84,12 @@ SONIT_JELLYFIN_API_KEY="your-api-key" \
 
 | Variable | Provider | Purpose |
 | --- | --- | --- |
-| `SONIT_PROVIDER` | All | `auto` (default), `subsonic`/`navidrome`, `jellyfin`, or `local` |
+| `SONIT_PROVIDER` | All | `auto` (default), `youtube_music`/`ytmusic`, `subsonic`/`navidrome`, `jellyfin`, or `local` |
+| `SONIT_GOOGLE_CLIENT_ID`, `SONIT_GOOGLE_CLIENT_SECRET` | YT Music | Google Cloud Desktop App OAuth credentials |
+| `SONIT_GOOGLE_CLIENT_SECRETS` | YT Music | Path to Google OAuth JSON (default `~/.config/sonit/google_client_secret.json`) |
+| `SONIT_GOOGLE_TOKENS` | YT Music | Token store path (default `~/.config/sonit/google_tokens.json`, `0600`) |
+| `SONIT_OPEN_CMD` | YT Music | Custom browser/PWA command for official handoff (default `xdg-open`) |
+| `SONIT_MPRIS_PLAYER` | YT Music | Override `playerctl` MPRIS player name |
 | `SONIT_HTTP_TIMEOUT` | Remote | HTTP timeout in seconds (default `15`) |
 | `SONIT_INSECURE_TLS` | Remote | Set to `1` to allow self-signed TLS certs |
 | `SONIT_SUBSONIC_URL` (or `SONIT_NAVIDROME_URL`) | Subsonic | Server base URL |
@@ -93,9 +117,11 @@ Keys:
 | `Esc` | leave the search box |
 | `Tab` | cycle focus |
 | `Up` / `Down` | move through results |
-| `Enter` (in results) | play the selected track and queue the rest |
-| `Space` | play/pause |
-| `n` | next track |
+| `Enter` (in results) | play track (or open playlist / hand off to YT Music) |
+| `l` | load Liked Songs / full library |
+| `p` | browse playlists |
+| `Space` | play/pause (libmpv or MPRIS) |
+| `n` / `b` | next / previous track (libmpv or MPRIS) |
 | `q` | quit (when the search box is not focused) |
 | `Ctrl+C` | quit from anywhere |
 
