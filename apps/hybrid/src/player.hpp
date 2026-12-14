@@ -1,10 +1,13 @@
 #pragma once
 
+#include "providers/common.hpp"
+
 #include <mpv/client.h>
 
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <mutex>
@@ -15,13 +18,7 @@
 
 namespace sonit::hybrid {
 
-class Sidecar;
-
-struct Track {
-    std::string id;
-    std::string title;
-    std::string artist;
-};
+class ProviderService;
 
 struct PlayerOptions {
     // libmpv audio output. "null" is useful for headless tests.
@@ -34,6 +31,7 @@ struct PlayerState {
     std::string artist;
     double position = 0.0;
     double duration = 0.0;
+    bool loading = false;
     bool playing = false;
     bool paused = false;
     bool idle = true;
@@ -42,20 +40,17 @@ struct PlayerState {
 
 // Owns one libmpv handle and a queue of tracks.
 //
-// The event thread is the only reader of mpv events, and it drives queue
-// transitions: an EOF advances to the next track. The resolver is called off
-// the UI thread; the 75% pre-fetch asks for the next track's URL early so the
-// EOF transition usually does not resolve synchronously.
-//
-// start() must be called before set_queue()/play(). Commands are safe to call
-// from another thread. Callbacks run on player threads and should be short:
-// on_prefetched fires on the pre-fetch worker, the rest on the event thread.
+// Track resolution and loading run on a dedicated load worker thread so
+// set_queue(), next(), previous(), and EOF transitions never block the UI
+// thread or mpv event loop on network-backed providers. Rapid track changes
+// coalesce via a monotonic load generation counter, discarding stale resolves.
 class Player {
 public:
-    // Returns a playable URL for a track, or std::nullopt if it cannot.
+    // Returns a playable URL or local path for a track, or std::nullopt.
     using Resolver = std::function<std::optional<std::string>(const Track&)>;
 
-    explicit Player(Sidecar* sidecar = nullptr, PlayerOptions options = {});
+    explicit Player(ProviderService* providers = nullptr,
+                    PlayerOptions options = {});
     ~Player();
 
     Player(const Player&) = delete;
@@ -64,7 +59,7 @@ public:
     void start();
     void stop();
 
-    // Overrides the default sidecar-backed resolver.
+    // Overrides the default ProviderService-backed resolver.
     void set_resolver(Resolver resolver);
 
     void set_queue(std::vector<Track> tracks, std::size_t start = 0);
@@ -80,6 +75,9 @@ public:
     PlayerState state() const;
     bool has_track() const;
 
+    std::vector<Track> queue() const;
+    std::optional<std::size_t> current_index() const;
+
     void set_on_track_started(std::function<void(const Track&)> callback);
     void set_on_finished(std::function<void()> callback);
     void set_on_error(std::function<void(const std::string&)> callback);
@@ -91,17 +89,25 @@ private:
         std::string url;
     };
 
+    struct LoadRequest {
+        Track track;
+        std::uint64_t generation = 0;
+        std::optional<std::string> prefetched;
+    };
+
     void event_loop(std::stop_token token);
+    void load_loop(std::stop_token token);
     void prefetch_loop(std::stop_token token);
 
     void on_property(mpv_event* event);
     void on_end_file(mpv_event* event);
 
-    void begin_track(const Track& track,
-                     std::optional<std::string> prefetched = std::nullopt);
-    void advance_after_eof();
-    void advance_to_next(); // requires transition_mutex_
+    void schedule_load(Track track, std::uint64_t generation,
+                       std::optional<std::string> prefetched = std::nullopt);
+    void cancel_pending_load();
+    void advance_to_next(std::optional<std::uint64_t> expected_generation);
     void finish_queue();
+    void fail_load(std::uint64_t generation, const std::string& message);
 
     void maybe_prefetch();
     void clear_prefetch();
@@ -117,14 +123,17 @@ private:
     void notify_error(const std::string& message) const;
     void notify_prefetched(const Track& track);
 
-    Sidecar* sidecar_{nullptr};
+    ProviderService* providers_{nullptr};
     PlayerOptions options_;
     mpv_handle* mpv_{nullptr};
+    std::mutex mpv_mutex_;
 
     mutable std::mutex mutex_;
     std::vector<Track> queue_;
     std::size_t index_{0};
     bool loaded_{false};
+    std::uint64_t load_generation_{0};
+    std::uint64_t active_generation_{0};
     Track current_;
     PlayerState state_;
     Resolver resolver_;
@@ -133,7 +142,10 @@ private:
     std::function<void(const std::string&)> on_error_;
     std::function<void(const Track&)> on_prefetched_;
 
-    std::mutex transition_mutex_;
+    std::mutex load_mutex_;
+    std::condition_variable load_cv_;
+    bool load_stop_{false};
+    std::optional<LoadRequest> load_request_;
 
     std::mutex prefetch_mutex_;
     std::condition_variable prefetch_cv_;
@@ -144,6 +156,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::jthread event_thread_;
+    std::jthread load_thread_;
     std::jthread prefetch_thread_;
 };
 

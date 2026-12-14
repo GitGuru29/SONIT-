@@ -1,5 +1,5 @@
 #include "player.hpp"
-#include "sidecar.hpp"
+#include "providers/provider_service.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -15,8 +15,6 @@
 namespace {
 
 struct Options {
-    std::string python = "python3";
-    std::string backend = "backend.py";
     std::string query;
     std::string audio_output = "null";
     int timeout_seconds = 25;
@@ -25,9 +23,8 @@ struct Options {
 };
 
 [[noreturn]] void usage() {
-    std::cerr << "usage: hybrid-player-smoke [backendscript] [--python PATH]\n"
-                 "       [--query TEXT] [--ao NAME] [--speed N]\n"
-                 "       [--timeout SECONDS] [--limit N]\n";
+    std::cerr << "usage: hybrid-player-smoke [--query TEXT] [--ao NAME]\n"
+                 "       [--speed N] [--timeout SECONDS] [--limit N]\n";
     std::exit(2);
 }
 
@@ -35,9 +32,7 @@ Options parse(int argc, char** argv) {
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
-        if (argument == "--python" && i + 1 < argc) {
-            options.python = argv[++i];
-        } else if (argument == "--query" && i + 1 < argc) {
+        if (argument == "--query" && i + 1 < argc) {
             options.query = argv[++i];
         } else if (argument == "--ao" && i + 1 < argc) {
             options.audio_output = argv[++i];
@@ -47,8 +42,6 @@ Options parse(int argc, char** argv) {
             options.timeout_seconds = std::stoi(argv[++i]);
         } else if (argument == "--limit" && i + 1 < argc) {
             options.limit = std::stoi(argv[++i]);
-        } else if (!argument.starts_with("--")) {
-            options.backend = argv[i];
         } else {
             usage();
         }
@@ -62,23 +55,12 @@ int main(int argc, char** argv) {
     const Options options = parse(argc, argv);
 
     try {
-        sonit::hybrid::Sidecar sidecar({options.python, options.backend});
-        sidecar.start();
+        sonit::hybrid::ProviderService providers;
+        const auto tracks = providers.search(options.query, options.limit);
 
-        nlohmann::json search = {
-            {"cmd", "search"}, {"query", options.query}, {"limit", options.limit}};
-        const auto results = sidecar.request(search);
-
-        if (!results.is_array() || results.empty()) {
+        if (tracks.empty()) {
             std::cerr << "player-smoke: no tracks in library\n";
             return 2;
-        }
-
-        std::vector<sonit::hybrid::Track> tracks;
-        for (const auto& item : results) {
-            tracks.push_back({item.value("id", std::string{}),
-                              item.value("title", std::string{}),
-                              item.value("artist", std::string{})});
         }
 
         std::atomic<int> started{0};
@@ -91,7 +73,7 @@ int main(int argc, char** argv) {
         player_options.audio_output = options.audio_output;
         player_options.speed = options.speed;
 
-        sonit::hybrid::Player player(&sidecar, player_options);
+        sonit::hybrid::Player player(&providers, player_options);
 
         player.set_on_track_started([&](const sonit::hybrid::Track& track) {
             const int count = ++started;
@@ -127,6 +109,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
 
+        providers.cancel();
         player.stop();
 
         const auto state = player.state();
