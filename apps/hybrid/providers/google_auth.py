@@ -13,7 +13,10 @@ import html
 import json
 import os
 import secrets
+import shlex
+import shutil
 import stat
+import subprocess
 import threading
 import time
 import urllib.error
@@ -29,6 +32,7 @@ from .base import build_ssl_context, parse_timeout, redact_url
 DEFAULT_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 DEFAULT_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DEFAULT_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+DEFAULT_SYSTEM_CONFIG_DIRS = ("/etc/sonit", "/usr/share/sonit")
 
 YOUTUBE_SCOPES = (
     "https://www.googleapis.com/auth/youtube.readonly",
@@ -93,11 +97,58 @@ def _write_secure_json(path: Path, payload: dict) -> None:
         raise
 
 
+def system_client_secrets_paths(
+    env: Mapping[str, str] | None = None,
+) -> list[Path]:
+    """Return system-wide OAuth client JSON locations (for OS packaging)."""
+    source = os.environ if env is None else env
+    raw = source.get("SONIT_SYSTEM_CONFIG_DIRS", "").strip()
+    dirs = (
+        [entry.strip() for entry in raw.split(":") if entry.strip()]
+        if raw
+        else list(DEFAULT_SYSTEM_CONFIG_DIRS)
+    )
+    return [Path(directory) / "google_client_secret.json" for directory in dirs]
+
+
+def _open_oauth_url(url: str, env: Mapping[str, str]) -> None:
+    """Launch the user's browser detached with stdio silenced (safe inside sidecar)."""
+    custom = (
+        env.get("SONIT_OAUTH_OPEN_CMD", "").strip()
+        or env.get("SONIT_OPEN_CMD", "").strip()
+    )
+    if custom:
+        command = [*shlex.split(custom), url]
+    else:
+        opener = shutil.which("xdg-open", path=env.get("PATH"))
+        if not opener:
+            webbrowser.open(url)
+            return
+        command = [opener, url]
+
+    subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        env=dict(env),
+    )
+
+
 def load_client_config(
     env: Mapping[str, str] | None = None,
     client_secrets_path: Path | None = None,
 ) -> tuple[str, str]:
-    """Load (client_id, client_secret) from env vars or Google client JSON."""
+    """Load (client_id, client_secret) from env vars, user config, or OS package paths.
+
+    Lookup order:
+      1. SONIT_GOOGLE_CLIENT_ID (+ optional SONIT_GOOGLE_CLIENT_SECRET)
+      2. Explicit client_secrets_path or SONIT_GOOGLE_CLIENT_SECRETS
+      3. User config (~/.config/sonit/google_client_secret.json)
+      4. System-wide OS package config (/etc/sonit/google_client_secret.json,
+         /usr/share/sonit/google_client_secret.json)
+    """
     source = os.environ if env is None else env
 
     env_id = source.get("SONIT_GOOGLE_CLIENT_ID", "").strip()
@@ -105,12 +156,16 @@ def load_client_config(
     if env_id:
         return env_id, env_secret
 
-    secrets_file = (
-        client_secrets_path
-        if client_secrets_path is not None
-        else default_client_secrets_path(source)
-    )
-    if secrets_file.is_file():
+    candidates: list[Path] = []
+    if client_secrets_path is not None:
+        candidates.append(client_secrets_path)
+    else:
+        candidates.append(default_client_secrets_path(source))
+        candidates.extend(system_client_secrets_paths(source))
+
+    for secrets_file in candidates:
+        if not secrets_file.is_file():
+            continue
         try:
             raw = json.loads(secrets_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
@@ -125,9 +180,10 @@ def load_client_config(
             if client_id:
                 return client_id, client_secret
 
+    searched = ", ".join(str(path) for path in candidates)
     raise ValueError(
         "Google OAuth client credentials not found; set SONIT_GOOGLE_CLIENT_ID "
-        f"(and SONIT_GOOGLE_CLIENT_SECRET) or place Desktop OAuth JSON at {secrets_file}"
+        f"or place Desktop OAuth JSON at one of: {searched}"
     )
 
 
@@ -393,7 +449,7 @@ class GoogleAuthManager:
             if callable(on_auth_url):
                 on_auth_url(authorize_url)
             if open_browser:
-                webbrowser.open(authorize_url)
+                _open_oauth_url(authorize_url, self._env)
 
             if not received.wait(timeout=timeout_seconds):
                 raise RuntimeError("timed out waiting for Google sign-in callback")

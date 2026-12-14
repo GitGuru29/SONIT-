@@ -220,6 +220,84 @@ void Ui::search_loop(std::stop_token token) {
             continue;
         }
 
+        if (request.type == ListRequest::Type::GoogleLogin) {
+            try {
+                const nlohmann::json login = sidecar_.request(
+                    {{"cmd", "google_login"}, {"timeout", 180}},
+                    std::chrono::seconds(185));
+                const std::string provider =
+                    login.value("provider", std::string{"youtube_music"});
+                const std::string email = login.value("email", std::string{});
+                const std::string name = login.value("name", std::string{});
+                const std::string account = !email.empty() ? email : name;
+                const bool handoff =
+                    login.value("playback_mode", std::string{}) ==
+                    "handoff_mpris";
+                player_.clear();
+                {
+                    std::lock_guard lock(provider_mutex_);
+                    provider_name_ = provider;
+                    account_label_ = account;
+                }
+                {
+                    std::lock_guard lock(mpris_mutex_);
+                    mpris_state_ = MprisState{};
+                }
+                handoff_mpris_.store(handoff);
+                notify();
+
+                const nlohmann::json reply = sidecar_.request(
+                    {{"cmd", "search"}, {"query", ""}, {"limit", 200}});
+                if (reply.is_array()) {
+                    on_track_results(parse_tracks(reply), "Liked Songs", {});
+                } else {
+                    on_track_results({}, "Liked Songs",
+                                     "unexpected liked songs reply");
+                }
+            } catch (const std::exception& failure) {
+                report_error(failure.what());
+            }
+            continue;
+        }
+
+        if (request.type == ListRequest::Type::GoogleLogout) {
+            try {
+                sidecar_.request({{"cmd", "google_logout"}});
+                {
+                    std::lock_guard lock(mpris_mutex_);
+                    mpris_state_ = MprisState{};
+                }
+                handoff_mpris_.store(false);
+
+                const nlohmann::json ping = sidecar_.request({{"cmd", "ping"}});
+                const std::string provider =
+                    ping.value("provider", std::string{});
+                const std::string account =
+                    ping.value("account", std::string{});
+                const bool handoff =
+                    ping.value("playback_mode", std::string{}) ==
+                    "handoff_mpris";
+                {
+                    std::lock_guard lock(provider_mutex_);
+                    provider_name_ = provider;
+                    account_label_ = account;
+                }
+                handoff_mpris_.store(handoff);
+                notify();
+
+                const nlohmann::json reply = sidecar_.request(
+                    {{"cmd", "search"}, {"query", ""}, {"limit", 200}});
+                if (reply.is_array()) {
+                    on_track_results(parse_tracks(reply), "Library", {});
+                } else {
+                    on_track_results({}, "Library", "unexpected search reply");
+                }
+            } catch (const std::exception& failure) {
+                report_error(failure.what());
+            }
+            continue;
+        }
+
         if (request.type == ListRequest::Type::Playlists) {
             std::vector<Playlist> playlists;
             std::string error;
@@ -521,6 +599,16 @@ void Ui::load_playlists() {
                          "Loading playlists...");
 }
 
+void Ui::start_google_login() {
+    enqueue_list_request({ListRequest::Type::GoogleLogin, "", "", ""},
+                         "Signing in with Google (check browser)...");
+}
+
+void Ui::start_google_logout() {
+    enqueue_list_request({ListRequest::Type::GoogleLogout, "", "", ""},
+                         "Signing out of Google...");
+}
+
 void Ui::activate_selected() {
     if (selected_ < 0) return;
     const auto index = static_cast<std::size_t>(selected_);
@@ -597,6 +685,14 @@ bool Ui::handle_event(ftxui::Event event) {
     }
     if (event == ftxui::Event::Character('l')) {
         load_liked();
+        return true;
+    }
+    if (event == ftxui::Event::Character('g')) {
+        start_google_login();
+        return true;
+    }
+    if (event == ftxui::Event::Character('G')) {
+        start_google_logout();
         return true;
     }
     if (event == ftxui::Event::Character('/')) {
@@ -683,6 +779,8 @@ ftxui::Element Ui::render() {
             ftxui::text("n / b: next / prev") | ftxui::dim);
         companion_rows.push_back(
             ftxui::text("l / p: liked / playlists") | ftxui::dim);
+        companion_rows.push_back(
+            ftxui::text("G: sign out of Google") | ftxui::dim);
         right_panel = ftxui::vbox(std::move(companion_rows)) | ftxui::border |
                       ftxui::size(ftxui::WIDTH, ftxui::EQUAL, 36);
 
@@ -794,11 +892,13 @@ ftxui::Element Ui::render() {
             ftxui::border;
     }
 
-    auto footer =
-        ftxui::text(
-            "/ search   l liked   p playlists   Space play/pause   "
-            "n/b next/prev   q quit   Ctrl+C exit") |
-        ftxui::dim;
+    auto footer = ftxui::text(
+                      handoff
+                          ? "/ search   l liked   p playlists   Space play/pause   "
+                            "n/b next/prev   G logout   q quit"
+                          : "/ search   l liked   p playlists   Space play/pause   "
+                            "n/b next/prev   g Google login   q quit") |
+                  ftxui::dim;
 
     return ftxui::vbox({
         std::move(header),

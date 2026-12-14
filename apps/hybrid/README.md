@@ -62,20 +62,15 @@ SONIT_JELLYFIN_API_KEY="your-api-key" \
 
 Google / YouTube Music Companion (official YouTube Data API v3 + official player handoff + Linux MPRIS):
 
-1. Create a **Desktop App** OAuth 2.0 Client ID in Google Cloud Console with the **YouTube Data API v3** enabled, and save the JSON to `~/.config/sonit/google_client_secret.json` (or pass `--client-secrets` / `SONIT_GOOGLE_CLIENT_ID` + `SONIT_GOOGLE_CLIENT_SECRET`).
-2. Sign in once in your browser:
+- **OS / distro packaging (e.g. ArchTitan OS):** Ship one verified Google Desktop OAuth JSON at `/usr/share/sonit/google_client_secret.json` (or `/etc/sonit/google_client_secret.json`). End users never need a Google Cloud account—they simply launch `hybrid-ui` and press `g` to sign in with Google in their browser (`G` to sign out).
+- **Manual / developer setup:** Place your own Desktop OAuth JSON at `~/.config/sonit/google_client_secret.json` (or set `SONIT_GOOGLE_CLIENT_ID` / `SONIT_GOOGLE_CLIENT_SECRET`), then either press `g` inside `hybrid-ui` or run:
 
 ```bash
 python3 apps/hybrid/google_login.py login
-```
-
-3. Launch `hybrid-ui` (automatically picks up `~/.config/sonit/google_tokens.json`, or force with `SONIT_PROVIDER=youtube_music`):
-
-```bash
 ./build/hybrid/hybrid-ui apps/hybrid/backend.py
 ```
 
-Your **Liked Songs** load on startup. Press `p` for your **Playlists**, `l` for **Liked Songs**, `/` to search YouTube Music, `Enter` to open the track in the official YouTube Music web player / PWA, and `Space` / `n` / `b` to control playback via Linux MPRIS (`playerctl`).
+Your **Liked Songs** load automatically after sign-in. Press `p` for your **Playlists**, `l` for **Liked Songs**, `/` to search YouTube Music, `Enter` to open the track in the official YouTube Music web player / PWA, and `Space` / `n` / `b` to control playback via Linux MPRIS (`playerctl`).
 
 ### Provider configuration
 
@@ -120,6 +115,7 @@ Keys:
 | `Enter` (in results) | play track (or open playlist / hand off to YT Music) |
 | `l` | load Liked Songs / full library |
 | `p` | browse playlists |
+| `g` / `G` | sign in with Google / sign out of Google |
 | `Space` | play/pause (libmpv or MPRIS) |
 | `n` / `b` | next / previous track (libmpv or MPRIS) |
 | `q` | quit (when the search box is not focused) |

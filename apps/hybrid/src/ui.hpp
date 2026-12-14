@@ -69,7 +69,15 @@ private:
     enum class ListKind { Tracks, Playlists };
 
     struct ListRequest {
-        enum class Type { InitAndBrowse, Search, Liked, Playlists, PlaylistTracks };
+        enum class Type {
+            InitAndBrowse,
+            Search,
+            Liked,
+            Playlists,
+            PlaylistTracks,
+            GoogleLogin,
+            GoogleLogout,
+        };
         Type type = Type::Search;
         std::string query;
         std::string playlist_id;
@@ -96,6 +104,8 @@ private:
     void submit_search();
     void load_liked();
     void load_playlists();
+    void start_google_login();
+    void start_google_logout();
     void activate_selected();
 
     void search_loop(std::stop_token token);

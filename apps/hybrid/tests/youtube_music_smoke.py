@@ -29,7 +29,7 @@ if str(HYBRID_DIR) not in sys.path:
     sys.path.insert(0, str(HYBRID_DIR))
 
 from providers import YouTubeMusicProvider, create_provider  # noqa: E402
-from providers.google_auth import GoogleAuthManager  # noqa: E402
+from providers.google_auth import GoogleAuthManager, load_client_config  # noqa: E402
 from providers.mpris import validate_handoff_url  # noqa: E402
 from providers.youtube_music import (  # noqa: E402
     clean_artist_name,
@@ -399,6 +399,132 @@ exit 0
     return bin_dir, opener_script, opened_log, mpris_log
 
 
+def test_system_client_config_discovery(tmp: Path) -> None:
+    user_cfg = tmp / "user_cfg"
+    etc_dir = tmp / "etc_sonit"
+    share_dir = tmp / "share_sonit"
+    etc_dir.mkdir()
+    share_dir.mkdir()
+
+    (share_dir / "google_client_secret.json").write_text(
+        json.dumps({"installed": {"client_id": "share-id", "client_secret": "share-sec"}}),
+        encoding="utf-8",
+    )
+    env = {
+        "XDG_CONFIG_HOME": str(user_cfg),
+        "SONIT_SYSTEM_CONFIG_DIRS": f"{etc_dir}:{share_dir}",
+    }
+    assert load_client_config(env) == ("share-id", "share-sec")
+
+    (etc_dir / "google_client_secret.json").write_text(
+        json.dumps({"installed": {"client_id": "etc-id", "client_secret": "etc-sec"}}),
+        encoding="utf-8",
+    )
+    assert load_client_config(env) == ("etc-id", "etc-sec")
+
+    user_sonit = user_cfg / "sonit"
+    user_sonit.mkdir(parents=True)
+    (user_sonit / "google_client_secret.json").write_text(
+        json.dumps({"installed": {"client_id": "user-id", "client_secret": "user-sec"}}),
+        encoding="utf-8",
+    )
+    assert load_client_config(env) == ("user-id", "user-sec")
+
+
+def test_in_tui_google_login_logout(
+    server: MockGoogleYouTubeServer,
+    tmp: Path,
+    backend: str,
+    python: str,
+    ui_bin: str,
+) -> None:
+    empty_lib = tmp / "empty_lib"
+    empty_lib.mkdir()
+    token_path = tmp / "in_tui_tokens.json"
+    share_dir = tmp / "pkg_share"
+    share_dir.mkdir()
+    (share_dir / "google_client_secret.json").write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "client_id": "archtitan-pkg-client-id",
+                    "client_secret": "archtitan-pkg-secret",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Mock browser script that completes the loopback OAuth callback.
+    mock_browser = tmp / "mock_oauth_browser.py"
+    mock_browser.write_text(
+        """#!/usr/bin/env python3
+import sys, urllib.parse, urllib.request
+parsed = urllib.parse.urlsplit(sys.argv[1])
+params = urllib.parse.parse_qs(parsed.query)
+cb = f"{params['redirect_uri'][0]}?code=tui-auth-code&state={urllib.parse.quote(params['state'][0])}"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(cb, timeout=5) as resp:
+    assert resp.status == 200
+""",
+        encoding="utf-8",
+    )
+    mock_browser.chmod(0o755)
+
+    env = _loopback_env()
+    env["SONIT_LIBRARY"] = str(empty_lib)
+    env["SONIT_GOOGLE_TOKENS"] = str(token_path)
+    env["SONIT_SYSTEM_CONFIG_DIRS"] = str(share_dir)
+    env["SONIT_GOOGLE_AUTH_URL"] = f"{server.base_url}/auth"
+    env["SONIT_GOOGLE_TOKEN_URL"] = f"{server.base_url}/token"
+    env["SONIT_GOOGLE_USERINFO_URL"] = f"{server.base_url}/userinfo"
+    env["SONIT_YOUTUBE_API_BASE"] = f"{server.base_url}/youtube/v3"
+    env["SONIT_OAUTH_OPEN_CMD"] = f"{python} {mock_browser}"
+    env["TERM"] = "xterm-256color"
+    env["NO_COLOR"] = ""
+
+    # Start in Local mode (token file does not exist yet).
+    assert not token_path.exists()
+    master, slave = pty.openpty()
+    termios.tcsetwinsize(slave, (30, 110))
+    proc = subprocess.Popen(
+        [ui_bin, backend, "--python", python, "--ao", "null"],
+        stdin=slave,
+        stdout=slave,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    os.close(slave)
+    try:
+        read_until(master, [b"SONIT", b"[Local]"])
+        os.write(master, b"g")  # sign in with Google in-app!
+        read_until(master, [b"listener@gmail.com", b"Midnight Synth"])
+        assert token_path.is_file()
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+        os.write(master, b"G")  # sign out of Google in-app!
+        read_until(master, [b"[Local]"])
+        assert not token_path.exists()
+        os.write(master, b"q")
+        deadline = time.monotonic() + 10
+        while proc.poll() is None and time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    if not os.read(master, 65536):
+                        break
+                except OSError:
+                    break
+        proc.wait(timeout=5)
+    except Exception:
+        proc.send_signal(signal.SIGKILL)
+        proc.wait(timeout=5)
+        raise
+    finally:
+        os.close(master)
+
+    stderr = proc.stderr.read().decode(errors="replace")
+    assert proc.returncode == 0, stderr
+
+
 def main() -> int:
     if len(sys.argv) not in {3, 4}:
         print("usage: youtube_music_smoke.py BACKEND PYTHON [UI_BIN]", file=sys.stderr)
@@ -412,6 +538,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="sonit-ytm-") as tmp_dir:
         tmp = Path(tmp_dir)
+        test_system_client_config_discovery(tmp)
+        print("[ok] system-wide OS client config discovery (/etc & /usr/share)")
         with MockGoogleYouTubeServer() as server:
             token_path = test_oauth_pkce_and_refresh(server, tmp)
             print("[ok] google oauth2 pkce + 0600 token store + auto-refresh")
@@ -518,6 +646,9 @@ def main() -> int:
                 assert "https://music.youtube.com/watch?v=dQw4w9WgXcQ" in opened_log.read_text(encoding="utf-8")
                 assert "play-pause" in mpris_log.read_text(encoding="utf-8")
                 print("[ok] hybrid-ui youtube music companion + mpris pty")
+
+                test_in_tui_google_login_logout(server, tmp, backend, python, ui_bin)
+                print("[ok] hybrid-ui in-app google login (g) and logout (G)")
 
     return 0
 

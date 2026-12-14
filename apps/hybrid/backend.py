@@ -5,7 +5,8 @@ Reads one JSON request per line on stdin and writes one JSON reply per line on
 stdout. Only stdout carries protocol data; diagnostics go to stderr so a
 wayward warning can never corrupt the pipe.
 
-Supports plug-in music providers selected via environment variables:
+Supports plug-in music providers selected via environment variables (and live
+in-app Google sign-in/sign-out):
   - YouTube Music Companion (Google OAuth 2.0 + YouTube Data API v3 + official
     browser/PWA handoff + Linux MPRIS control)
   - Subsonic / OpenSubsonic (Navidrome, Gonic, Airsonic, Ampache)
@@ -27,8 +28,10 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from providers import (  # noqa: E402
+    GoogleAuthManager,
     MprisController,
     Provider,
+    YouTubeMusicProvider,
     create_provider,
     open_official_player,
 )
@@ -47,29 +50,80 @@ def reply_line(reply: dict) -> None:
         print(encoded, flush=True)
 
 
-def init_provider() -> tuple[Provider | None, str | None]:
-    try:
-        return create_provider(), None
-    except Exception as error:  # noqa: BLE001 - surface config errors to UI
-        return None, redact_url(str(error))
+class SidecarState:
+    """Thread-safe holder for the active provider, supporting live sign-in swap."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._provider: Provider | None = None
+        self._init_error: str | None = None
+        self.mpris = MprisController()
+        self.reload()
+
+    def reload(self) -> tuple[Provider | None, str | None]:
+        try:
+            provider = create_provider()
+            error = None
+        except Exception as exc:  # noqa: BLE001 - surface config errors to UI
+            provider = None
+            error = redact_url(str(exc))
+        with self._lock:
+            self._provider = provider
+            self._init_error = error
+        return provider, error
+
+    def set_provider(self, provider: Provider) -> None:
+        with self._lock:
+            self._provider = provider
+            self._init_error = None
+
+    def current(self) -> tuple[Provider | None, str | None]:
+        with self._lock:
+            return self._provider, self._init_error
 
 
-def handle(
-    provider: Provider | None,
-    mpris: MprisController,
-    init_error: str | None,
-    request: dict,
-) -> object:
+def handle(state: SidecarState, request: dict) -> object:
     command = request.get("cmd")
 
     if command == "mpris_status":
-        return mpris.status()
+        return state.mpris.status()
     if command == "mpris_control":
         action = request.get("action")
         if not isinstance(action, str):
             raise ValueError("mpris_control requires a string action")
-        return mpris.control(action)
+        return state.mpris.control(action)
 
+    if command == "google_login":
+        timeout = float(request.get("timeout", 180.0))
+        manager = GoogleAuthManager()
+        result = manager.login_interactive(
+            open_browser=True, timeout_seconds=max(5.0, min(timeout, 300.0))
+        )
+        ytm = YouTubeMusicProvider()
+        state.set_provider(ytm)
+        log(f"signed in to Google; switched to provider={ytm.name}")
+        return {
+            "authenticated": True,
+            "email": result.get("email", ""),
+            "name": result.get("name", ""),
+            "provider": ytm.name,
+            "playback_mode": ytm.playback_mode,
+        }
+
+    if command == "google_logout":
+        manager = GoogleAuthManager()
+        removed = manager.logout()
+        provider, error = state.reload()
+        if provider is not None:
+            log(f"signed out of Google; switched to provider={provider.name}")
+        return {
+            "authenticated": False,
+            "removed": removed,
+            "provider": provider.name if provider is not None else "",
+            "error": error or "",
+        }
+
+    provider, init_error = state.current()
     if provider is None:
         raise RuntimeError(init_error or "provider failed to initialize")
 
@@ -114,20 +168,13 @@ def handle(
     raise ValueError(f"unknown command: {command!r}")
 
 
-def _process_request(
-    provider: Provider | None,
-    mpris: MprisController,
-    init_error: str | None,
-    request: dict,
-) -> None:
+def _process_request(state: SidecarState, request: dict) -> None:
     reply: dict = {}
     if "request_id" in request:
         reply["request_id"] = request["request_id"]
 
     try:
-        reply.update(
-            {"ok": True, "result": handle(provider, mpris, init_error, request)}
-        )
+        reply.update({"ok": True, "result": handle(state, request)})
     except Exception as error:  # noqa: BLE001 - report every failure to the client
         reply.update({"ok": False, "error": redact_url(str(error))})
 
@@ -138,8 +185,8 @@ def _process_request(
 
 
 def main() -> None:
-    provider, init_error = init_provider()
-    mpris = MprisController()
+    state = SidecarState()
+    provider, init_error = state.current()
     if provider is not None:
         summary = getattr(provider, "summary", lambda: provider.name)()
         log(f"ready; provider={provider.name} ({summary})")
@@ -169,7 +216,7 @@ def main() -> None:
                 reply_line(reply)
                 return
 
-            pool.submit(_process_request, provider, mpris, init_error, request)
+            pool.submit(_process_request, state, request)
 
 
 if __name__ == "__main__":

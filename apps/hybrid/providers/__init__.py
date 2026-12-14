@@ -63,7 +63,11 @@ def create_provider(env: Mapping[str, str] | None = None) -> Provider:
     if source.get("SONIT_JELLYFIN_URL", "").strip():
         return JellyfinProvider(env=source)
     if source.get("SONIT_GOOGLE_TOKENS", "").strip():
-        return YouTubeMusicProvider(env=source)
-    if not source.get("SONIT_LIBRARY", "").strip() and default_token_path(source).is_file():
+        if default_token_path(source).is_file():
+            return YouTubeMusicProvider(env=source)
+    elif (
+        not source.get("SONIT_LIBRARY", "").strip()
+        and default_token_path(source).is_file()
+    ):
         return YouTubeMusicProvider(env=source)
     return LocalProvider(env=source)
