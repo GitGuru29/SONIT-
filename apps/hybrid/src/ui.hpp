@@ -1,7 +1,7 @@
 #pragma once
 
 #include "player.hpp"
-#include "sidecar.hpp"
+#include "providers/provider_service.hpp"
 
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/dom/elements.hpp>
@@ -23,16 +23,10 @@ struct Event;
 
 namespace sonit::hybrid {
 
-struct Playlist {
-    std::string id;
-    std::string name;
-    int track_count = 0;
-};
-
-struct MprisState {
+struct MprisUiState {
     bool active = false;
     std::string player;
-    std::string status; // Playing, Paused, Stopped, Inactive
+    std::string status = "Inactive";
     std::string title;
     std::string artist;
     double position = 0.0;
@@ -43,7 +37,7 @@ struct MprisState {
     std::string error;
 };
 
-// Three-pane FTXUI front end over Sidecar and Player.
+// Standalone native C++20 FTXUI front end over ProviderService and Player.
 //
 // Supports both direct libmpv playback (Local / Subsonic / Jellyfin) and
 // YouTube Music companion mode (Google OAuth + YouTube Data API v3 browsing
@@ -51,12 +45,10 @@ struct MprisState {
 class Ui {
 public:
     struct Options {
-        std::string python = "python3";
-        std::string backend = "backend.py";
         PlayerOptions player;
     };
 
-    explicit Ui(Options options);
+    explicit Ui(Options options = {});
     ~Ui();
 
     Ui(const Ui&) = delete;
@@ -121,7 +113,7 @@ private:
     void notify();
 
     Options options_;
-    Sidecar sidecar_;
+    ProviderService providers_;
     Player player_;
 
     ftxui::ScreenInteractive* screen_{nullptr};
@@ -144,7 +136,7 @@ private:
     std::string account_label_;
 
     std::mutex mpris_mutex_;
-    MprisState mpris_state_;
+    MprisUiState mpris_state_;
 
     std::mutex results_mutex_;
     ListKind pending_kind_{ListKind::Tracks};

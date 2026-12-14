@@ -40,24 +40,10 @@ std::string provider_badge(const std::string& provider,
     return {};
 }
 
-std::vector<Track> parse_tracks(const nlohmann::json& reply) {
-    std::vector<Track> tracks;
-    if (!reply.is_array()) return tracks;
-    tracks.reserve(reply.size());
-    for (const auto& item : reply) {
-        tracks.push_back({item.value("id", std::string{}),
-                          item.value("title", std::string{}),
-                          item.value("artist", std::string{})});
-    }
-    return tracks;
-}
-
 } // namespace
 
 Ui::Ui(Options options)
-    : options_(std::move(options)),
-      sidecar_({options_.python, options_.backend}),
-      player_(&sidecar_, options_.player) {}
+    : options_(std::move(options)), player_(&providers_, options_.player) {}
 
 Ui::~Ui() { shutdown(); }
 
@@ -105,7 +91,7 @@ void Ui::build() {
 }
 
 void Ui::start_services() {
-    sidecar_.start();
+    providers_.reset_cancel();
     player_.start();
 
     player_.set_on_track_started([this](const Track&) { notify(); });
@@ -134,7 +120,6 @@ void Ui::start_services() {
 }
 
 void Ui::shutdown() {
-    // Stop the ticker and MPRIS poller first: they inspect player/sidecar state.
     if (tick_thread_.joinable()) tick_thread_.request_stop();
     if (tick_thread_.joinable()) tick_thread_.join();
 
@@ -145,9 +130,8 @@ void Ui::shutdown() {
     player_.set_on_error({});
     player_.set_on_prefetched({});
 
-    // Stopping the sidecar first fails any in-flight search, load, prefetch,
-    // handoff, or MPRIS call immediately so joining threads cannot hang.
-    sidecar_.stop();
+    // Abort any in-flight HTTP or OAuth callback immediately before joining.
+    providers_.cancel();
     player_.stop();
 
     if (mpris_thread_.joinable()) mpris_thread_.join();
@@ -185,21 +169,15 @@ void Ui::search_loop(std::stop_token token) {
         if (request.type == ListRequest::Type::InitAndBrowse) {
             std::string heading = "Library";
             try {
-                const nlohmann::json ping = sidecar_.request({{"cmd", "ping"}});
-                const std::string provider =
-                    ping.value("provider", std::string{});
-                const std::string account =
-                    ping.value("account", std::string{});
-                const bool handoff =
-                    ping.value("playback_mode", std::string{}) ==
-                    "handoff_mpris";
+                const PingResult ping = providers_.ping();
+                const bool handoff = ping.playback_mode == "handoff_mpris";
                 {
                     std::lock_guard lock(provider_mutex_);
-                    provider_name_ = provider;
-                    account_label_ = account;
+                    provider_name_ = ping.provider;
+                    account_label_ = ping.account;
                 }
                 handoff_mpris_.store(handoff);
-                if (provider == "youtube_music") heading = "Liked Songs";
+                if (ping.provider == "youtube_music") heading = "Liked Songs";
                 notify();
             } catch (const std::exception& failure) {
                 on_track_results({}, heading, failure.what());
@@ -207,13 +185,7 @@ void Ui::search_loop(std::stop_token token) {
             }
 
             try {
-                const nlohmann::json reply = sidecar_.request(
-                    {{"cmd", "search"}, {"query", ""}, {"limit", 200}});
-                if (reply.is_array()) {
-                    on_track_results(parse_tracks(reply), heading, {});
-                } else {
-                    on_track_results({}, heading, "unexpected search reply");
-                }
+                on_track_results(providers_.search("", 200), heading, {});
             } catch (const std::exception& failure) {
                 on_track_results({}, heading, failure.what());
             }
@@ -222,38 +194,24 @@ void Ui::search_loop(std::stop_token token) {
 
         if (request.type == ListRequest::Type::GoogleLogin) {
             try {
-                const nlohmann::json login = sidecar_.request(
-                    {{"cmd", "google_login"}, {"timeout", 180}},
-                    std::chrono::seconds(185));
-                const std::string provider =
-                    login.value("provider", std::string{"youtube_music"});
-                const std::string email = login.value("email", std::string{});
-                const std::string name = login.value("name", std::string{});
-                const std::string account = !email.empty() ? email : name;
-                const bool handoff =
-                    login.value("playback_mode", std::string{}) ==
-                    "handoff_mpris";
+                const GoogleLoginResult login =
+                    providers_.google_login(true, 180);
+                const std::string account =
+                    !login.email.empty() ? login.email : login.name;
                 player_.clear();
                 {
                     std::lock_guard lock(provider_mutex_);
-                    provider_name_ = provider;
+                    provider_name_ = "youtube_music";
                     account_label_ = account;
                 }
                 {
                     std::lock_guard lock(mpris_mutex_);
-                    mpris_state_ = MprisState{};
+                    mpris_state_ = MprisUiState{};
                 }
-                handoff_mpris_.store(handoff);
+                handoff_mpris_.store(true);
                 notify();
 
-                const nlohmann::json reply = sidecar_.request(
-                    {{"cmd", "search"}, {"query", ""}, {"limit", 200}});
-                if (reply.is_array()) {
-                    on_track_results(parse_tracks(reply), "Liked Songs", {});
-                } else {
-                    on_track_results({}, "Liked Songs",
-                                     "unexpected liked songs reply");
-                }
+                on_track_results(providers_.search("", 200), "Liked Songs", {});
             } catch (const std::exception& failure) {
                 report_error(failure.what());
             }
@@ -262,36 +220,24 @@ void Ui::search_loop(std::stop_token token) {
 
         if (request.type == ListRequest::Type::GoogleLogout) {
             try {
-                sidecar_.request({{"cmd", "google_logout"}});
+                providers_.google_logout();
                 {
                     std::lock_guard lock(mpris_mutex_);
-                    mpris_state_ = MprisState{};
+                    mpris_state_ = MprisUiState{};
                 }
                 handoff_mpris_.store(false);
 
-                const nlohmann::json ping = sidecar_.request({{"cmd", "ping"}});
-                const std::string provider =
-                    ping.value("provider", std::string{});
-                const std::string account =
-                    ping.value("account", std::string{});
-                const bool handoff =
-                    ping.value("playback_mode", std::string{}) ==
-                    "handoff_mpris";
+                const PingResult ping = providers_.ping();
+                const bool handoff = ping.playback_mode == "handoff_mpris";
                 {
                     std::lock_guard lock(provider_mutex_);
-                    provider_name_ = provider;
-                    account_label_ = account;
+                    provider_name_ = ping.provider;
+                    account_label_ = ping.account;
                 }
                 handoff_mpris_.store(handoff);
                 notify();
 
-                const nlohmann::json reply = sidecar_.request(
-                    {{"cmd", "search"}, {"query", ""}, {"limit", 200}});
-                if (reply.is_array()) {
-                    on_track_results(parse_tracks(reply), "Library", {});
-                } else {
-                    on_track_results({}, "Library", "unexpected search reply");
-                }
+                on_track_results(providers_.search("", 200), "Library", {});
             } catch (const std::exception& failure) {
                 report_error(failure.what());
             }
@@ -299,46 +245,26 @@ void Ui::search_loop(std::stop_token token) {
         }
 
         if (request.type == ListRequest::Type::Playlists) {
-            std::vector<Playlist> playlists;
-            std::string error;
             try {
-                const nlohmann::json reply =
-                    sidecar_.request({{"cmd", "playlists"}});
-                if (reply.is_array()) {
-                    for (const auto& item : reply) {
-                        playlists.push_back(
-                            {item.value("id", std::string{}),
-                             item.value("name", std::string{}),
-                             item.value("track_count", 0)});
-                    }
-                } else {
-                    error = "unexpected playlists reply";
-                }
+                on_playlist_results(providers_.playlists(), {});
             } catch (const std::exception& failure) {
-                error = failure.what();
+                on_playlist_results({}, failure.what());
             }
-            on_playlist_results(std::move(playlists), std::move(error));
             continue;
         }
 
-        std::vector<Track> tracks;
-        std::string error;
         std::string heading = request.heading;
         try {
-            nlohmann::json reply;
+            std::vector<Track> tracks;
             if (request.type == ListRequest::Type::Liked) {
-                reply = sidecar_.request({{"cmd", "liked"}, {"limit", 200}});
+                tracks = providers_.liked_songs(200);
                 if (heading.empty()) {
                     heading = handoff_mpris_.load() ? "Liked Songs" : "Library";
                 }
             } else if (request.type == ListRequest::Type::PlaylistTracks) {
-                reply = sidecar_.request({{"cmd", "playlist_tracks"},
-                                          {"id", request.playlist_id},
-                                          {"limit", 200}});
+                tracks = providers_.playlist_tracks(request.playlist_id, 200);
             } else {
-                reply = sidecar_.request({{"cmd", "search"},
-                                          {"query", request.query},
-                                          {"limit", 200}});
+                tracks = providers_.search(request.query, 200);
                 if (heading.empty()) {
                     if (!request.query.empty()) {
                         heading = "Search: " + request.query;
@@ -348,17 +274,10 @@ void Ui::search_loop(std::stop_token token) {
                     }
                 }
             }
-
-            if (reply.is_array()) {
-                tracks = parse_tracks(reply);
-            } else {
-                error = "unexpected track list reply";
-            }
+            on_track_results(std::move(tracks), std::move(heading), {});
         } catch (const std::exception& failure) {
-            error = failure.what();
+            on_track_results({}, std::move(heading), failure.what());
         }
-        on_track_results(std::move(tracks), std::move(heading),
-                         std::move(error));
     }
 }
 
@@ -387,8 +306,7 @@ void Ui::action_loop(std::stop_token token) {
             notify();
 
             try {
-                sidecar_.request(
-                    {{"cmd", "handoff"}, {"id", request.track.id}});
+                (void)providers_.handoff(request.track.id);
                 {
                     std::lock_guard lock(mpris_mutex_);
                     mpris_state_.opening = false;
@@ -401,8 +319,7 @@ void Ui::action_loop(std::stop_token token) {
             notify();
         } else if (request.type == ActionRequest::Type::MprisControl) {
             try {
-                sidecar_.request(
-                    {{"cmd", "mpris_control"}, {"action", request.action}});
+                (void)providers_.mpris_control(request.action);
                 {
                     std::lock_guard lock(mpris_mutex_);
                     mpris_state_.error.clear();
@@ -425,23 +342,20 @@ void Ui::mpris_loop(std::stop_token token) {
         if (!handoff_mpris_.load()) continue;
 
         try {
-            const nlohmann::json reply = sidecar_.request(
-                {{"cmd", "mpris_status"}}, std::chrono::seconds(3));
-            if (reply.is_object()) {
+            const MprisStatus st = providers_.mpris_status();
+            {
                 std::lock_guard lock(mpris_mutex_);
-                mpris_state_.active = reply.value("active", false);
-                mpris_state_.player = reply.value("player", std::string{});
-                mpris_state_.status =
-                    reply.value("status", std::string{"Inactive"});
-                mpris_state_.title = reply.value("title", std::string{});
-                mpris_state_.artist = reply.value("artist", std::string{});
-                mpris_state_.position = reply.value("position", 0.0);
-                mpris_state_.duration = reply.value("duration", 0.0);
+                mpris_state_.active = st.active;
+                mpris_state_.player = st.player;
+                mpris_state_.status = st.status;
+                mpris_state_.title = st.title;
+                mpris_state_.artist = st.artist;
+                mpris_state_.position = st.position;
+                mpris_state_.duration = st.duration;
                 if (mpris_state_.active) mpris_state_.opening = false;
             }
             notify();
         } catch (const std::exception&) {
-            // Sidecar stopped or transient timeout; loop checks stop_requested.
         }
     }
 }
@@ -648,7 +562,6 @@ bool Ui::handle_event(ftxui::Event event) {
             if (menu_) menu_->TakeFocus();
             return true;
         }
-        // Everything else, including Enter and Space, belongs to the input.
         return false;
     }
 
@@ -745,7 +658,8 @@ ftxui::Element Ui::render() {
                            ftxui::frame | ftxui::flex);
     if (menu_labels_.empty()) {
         library_rows.push_back(
-            ftxui::text("No items. Press / to search, l for liked, p for playlists.") |
+            ftxui::text(
+                "No items. Press / to search, l for liked, p for playlists.") |
             ftxui::dim);
     }
     auto library = ftxui::vbox(std::move(library_rows)) | ftxui::border |
@@ -755,7 +669,7 @@ ftxui::Element Ui::render() {
     ftxui::Element now_playing;
 
     if (handoff) {
-        MprisState mpris;
+        MprisUiState mpris;
         {
             std::lock_guard lock(mpris_mutex_);
             mpris = mpris_state_;

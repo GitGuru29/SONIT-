@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end smoke tests for Subsonic/Navidrome and Jellyfin streaming providers.
+"""End-to-end smoke tests for native C++ Subsonic/Navidrome and Jellyfin providers.
 
-Spins up local HTTP mock servers on loopback (127.0.0.1:0) that validate
-Subsonic salted-MD5 auth and Jellyfin token/password auth and stream generated
-WAV audio over HTTP directly into libmpv via hybrid-smoke, hybrid-player-smoke,
-and hybrid-ui. Needs neither internet access nor audio hardware (ao=null).
+Spins up local loopback mock HTTP servers (127.0.0.1:0) that validate Subsonic
+salted-MD5 auth and Jellyfin token/password auth and stream generated WAV audio
+over HTTP directly into the native C++ binaries (hybrid-smoke,
+hybrid-player-smoke, hybrid-ui). Zero Python runtime code is invoked by the app.
 """
 
 from __future__ import annotations
@@ -26,19 +26,6 @@ import time
 import urllib.parse
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-
-HYBRID_DIR = Path(__file__).resolve().parent.parent
-if str(HYBRID_DIR) not in sys.path:
-    sys.path.insert(0, str(HYBRID_DIR))
-
-from providers import (  # noqa: E402
-    JellyfinProvider,
-    LocalProvider,
-    SubsonicProvider,
-    create_provider,
-)
-from providers.base import redact_url, validate_remote_id  # noqa: E402
 
 
 def make_wav_bytes(frequency: float, seconds: float, rate: int = 8000) -> bytes:
@@ -403,69 +390,30 @@ class MockJellyfinServer:
         self._server.server_close()
 
 
-def test_unit_helpers() -> None:
-    redacted = redact_url(
-        "failed GET https://host/rest/stream.view?id=1&t=secret&s=salt&api_key=abc"
-    )
-    assert "secret" not in redacted and "salt" not in redacted and "abc" not in redacted
-    assert "REDACTED" in redacted
-
-    assert validate_remote_id("trk-1") == "trk-1"
-    for bad in ("", " ", "../etc/passwd", "a/b", "a?b=1", "a#b", 123):
-        try:
-            validate_remote_id(bad)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"expected ValueError for {bad!r}")
-
-    assert isinstance(create_provider({}), LocalProvider)
-    assert isinstance(
-        create_provider(
-            {
-                "SONIT_SUBSONIC_URL": "http://127.0.0.1:4533",
-                "SONIT_SUBSONIC_USER": "u",
-                "SONIT_SUBSONIC_PASSWORD": "p",
-            }
-        ),
-        SubsonicProvider,
-    )
-    assert isinstance(
-        create_provider(
-            {
-                "SONIT_JELLYFIN_URL": "http://127.0.0.1:8096",
-                "SONIT_JELLYFIN_API_KEY": "k",
-            }
-        ),
-        JellyfinProvider,
-    )
-    assert isinstance(
-        create_provider(
-            {
-                "SONIT_PROVIDER": "local",
-                "SONIT_SUBSONIC_URL": "http://127.0.0.1:4533",
-            }
-        ),
-        LocalProvider,
-    )
+def _loopback_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for key in (
+        "SONIT_PROVIDER",
+        "SONIT_SUBSONIC_URL",
+        "SONIT_NAVIDROME_URL",
+        "SONIT_JELLYFIN_URL",
+        "SONIT_GOOGLE_TOKENS",
+    ):
+        env.pop(key, None)
+    existing = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    bypass = "127.0.0.1,localhost"
+    merged = f"{existing},{bypass}" if existing else bypass
+    env["NO_PROXY"] = merged
+    env["no_proxy"] = merged
+    return env
 
 
-def run_sidecar_commands(
-    python: str, backend: str, env: dict[str, str], commands: list[dict]
-) -> list[dict]:
-    payload = "\n".join(json.dumps(cmd) for cmd in commands) + "\n"
+def run_json(binary: str, args: list[str], env: dict[str, str]) -> object:
     proc = subprocess.run(
-        [python, backend],
-        input=payload,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=15,
+        [binary, *args], capture_output=True, text=True, env=env, timeout=20
     )
-    assert proc.returncode == 0, f"backend failed: {proc.stderr}"
-    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-    replies.sort(key=lambda item: item.get("request_id", 0))
-    return replies
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
 
 
 def read_until(master: int, needles: list[bytes], timeout: float = 10.0) -> bytes:
@@ -487,83 +435,35 @@ def read_until(master: int, needles: list[bytes], timeout: float = 10.0) -> byte
     return data
 
 
-def _loopback_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ if base is None else base)
-    for key in ("SONIT_PROVIDER", "SONIT_SUBSONIC_URL", "SONIT_NAVIDROME_URL", "SONIT_JELLYFIN_URL"):
-        env.pop(key, None)
-    # Ensure loopback mock server requests are not sent to any ambient proxy.
-    existing = env.get("NO_PROXY") or env.get("no_proxy") or ""
-    bypass = "127.0.0.1,localhost"
-    merged = f"{existing},{bypass}" if existing else bypass
-    env["NO_PROXY"] = merged
-    env["no_proxy"] = merged
-    return env
-
-
-def test_subsonic(
-    smoke_bin: str, player_bin: str, ui_bin: str | None, backend: str, python: str
-) -> None:
+def test_subsonic(smoke_bin: str, player_bin: str, ui_bin: str | None) -> None:
     with MockSubsonicServer() as server:
         env = _loopback_env()
         env["SONIT_SUBSONIC_URL"] = server.url
         env["SONIT_SUBSONIC_USER"] = server.user
         env["SONIT_SUBSONIC_PASSWORD"] = server.password
 
-        # 1. Playlists + playlist_tracks + bad password check via sidecar JSON.
-        replies = run_sidecar_commands(
-            python,
-            backend,
-            env,
-            [
-                {"request_id": 1, "cmd": "ping"},
-                {"request_id": 2, "cmd": "playlists"},
-                {"request_id": 3, "cmd": "playlist_tracks", "id": "pl-1"},
-                {"request_id": 4, "cmd": "shutdown"},
-            ],
-        )
-        assert replies[0]["ok"] and replies[0]["result"]["provider"] == "subsonic"
-        assert replies[1]["ok"] and replies[1]["result"][0]["name"] == "Late Night"
-        assert replies[2]["ok"] and len(replies[2]["result"]) == 2
+        assert run_json(smoke_bin, ["--ping"], env)["provider"] == "subsonic"
+        playlists = run_json(smoke_bin, ["--playlists"], env)
+        assert playlists[0]["name"] == "Late Night"
+        pl_tracks = run_json(smoke_bin, ["--playlist-tracks", "pl-1"], env)
+        assert len(pl_tracks) == 2
 
         bad_env = dict(env)
         bad_env["SONIT_SUBSONIC_PASSWORD"] = "wrong"
-        bad_replies = run_sidecar_commands(
-            python,
-            backend,
-            bad_env,
-            [{"request_id": 1, "cmd": "ping"}, {"request_id": 2, "cmd": "shutdown"}],
+        bad = subprocess.run(
+            [smoke_bin, "--ping"], capture_output=True, text=True, env=bad_env, timeout=15
         )
-        assert not bad_replies[0]["ok"]
-        assert "Wrong username or password" in bad_replies[0]["error"]
+        assert bad.returncode != 0 and "Wrong username or password" in bad.stderr
 
-        # 2. C++ hybrid-smoke over Subsonic.
         smoke = subprocess.run(
-            [smoke_bin, backend, "--python", python, "--query", ""],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=20,
+            [smoke_bin, "--query", ""], capture_output=True, text=True, env=env, timeout=20
         )
         assert smoke.returncode == 0, smoke.stderr
         assert '"provider": "subsonic"' in smoke.stdout
         assert "stream.view" in smoke.stdout
 
-        # 3. C++ hybrid-player-smoke: real HTTP streaming into libmpv + 75% prefetch + EOF advance.
         player = subprocess.run(
-            [
-                player_bin,
-                backend,
-                "--python",
-                python,
-                "--query",
-                "",
-                "--ao",
-                "null",
-                "--speed",
-                "1",
-                "--timeout",
-                "25",
-            ],
+            [player_bin, "--query", "", "--ao", "null", "--speed", "1", "--timeout", "25"],
             capture_output=True,
             text=True,
             env=env,
@@ -575,7 +475,6 @@ def test_subsonic(
         assert "[finished]" in player.stdout, player.stdout
         assert "trk-1" in server.stream_hits and "trk-2" in server.stream_hits
 
-        # 4. C++ hybrid-ui over PTY: non-blocking load + no credential leak in terminal output.
         if ui_bin:
             server.delay_seconds = 0.25
             ui_env = dict(env)
@@ -584,7 +483,7 @@ def test_subsonic(
             master, slave = pty.openpty()
             termios.tcsetwinsize(slave, (30, 100))
             proc = subprocess.Popen(
-                [ui_bin, backend, "--python", python, "--ao", "null", "--speed", "1"],
+                [ui_bin, "--ao", "null", "--speed", "1"],
                 stdin=slave,
                 stdout=slave,
                 stderr=subprocess.PIPE,
@@ -621,63 +520,30 @@ def test_subsonic(
             assert b"s3cr3t-pass" not in captured, "password leaked to terminal UI"
 
 
-def test_jellyfin(
-    smoke_bin: str, player_bin: str, backend: str, python: str
-) -> None:
+def test_jellyfin(smoke_bin: str, player_bin: str) -> None:
     with MockJellyfinServer() as server:
-        # Test password auth (AuthenticateByName) + full HTTP playback.
         env = _loopback_env()
         env["SONIT_JELLYFIN_URL"] = server.url
         env["SONIT_JELLYFIN_USER"] = server.user
         env["SONIT_JELLYFIN_PASSWORD"] = server.password
 
-        replies = run_sidecar_commands(
-            python,
-            backend,
-            env,
-            [
-                {"request_id": 1, "cmd": "ping"},
-                {"request_id": 2, "cmd": "playlists"},
-                {"request_id": 3, "cmd": "playlist_tracks", "id": "jf-pl-1"},
-                {"request_id": 4, "cmd": "shutdown"},
-            ],
-        )
-        assert replies[0]["ok"] and replies[0]["result"]["provider"] == "jellyfin"
-        assert replies[1]["ok"] and replies[1]["result"][0]["name"] == "Chill Mix"
-        assert replies[2]["ok"] and len(replies[2]["result"]) == 2
+        assert run_json(smoke_bin, ["--ping"], env)["provider"] == "jellyfin"
+        assert run_json(smoke_bin, ["--playlists"], env)[0]["name"] == "Chill Mix"
+        assert len(run_json(smoke_bin, ["--playlist-tracks", "jf-pl-1"], env)) == 2
 
-        # Test API key auth with automatic /Users/Me discovery.
         key_env = _loopback_env()
         key_env["SONIT_JELLYFIN_URL"] = server.url
         key_env["SONIT_JELLYFIN_API_KEY"] = server.token
 
         smoke = subprocess.run(
-            [smoke_bin, backend, "--python", python, "--query", ""],
-            capture_output=True,
-            text=True,
-            env=key_env,
-            timeout=20,
+            [smoke_bin, "--query", ""], capture_output=True, text=True, env=key_env, timeout=20
         )
         assert smoke.returncode == 0, smoke.stderr
         assert '"provider": "jellyfin"' in smoke.stdout
         assert "/Audio/trk-1/stream" in smoke.stdout
 
-        # Full HTTP streaming playback via libmpv + 75% prefetch + EOF advance.
         player = subprocess.run(
-            [
-                player_bin,
-                backend,
-                "--python",
-                python,
-                "--query",
-                "",
-                "--ao",
-                "null",
-                "--speed",
-                "1",
-                "--timeout",
-                "25",
-            ],
+            [player_bin, "--query", "", "--ao", "null", "--speed", "1", "--timeout", "25"],
             capture_output=True,
             text=True,
             env=env,
@@ -691,22 +557,17 @@ def test_jellyfin(
 
 
 def main() -> int:
-    if len(sys.argv) not in {5, 6}:
-        print(
-            "usage: providers_smoke.py SMOKE_BIN PLAYER_BIN BACKEND PYTHON [UI_BIN]",
-            file=sys.stderr,
-        )
+    if len(sys.argv) not in {3, 4}:
+        print("usage: providers_smoke.py SMOKE_BIN PLAYER_BIN [UI_BIN]", file=sys.stderr)
         return 2
 
-    smoke_bin, player_bin, backend, python = sys.argv[1:5]
-    ui_bin = sys.argv[5] if len(sys.argv) == 6 else None
+    smoke_bin, player_bin = sys.argv[1:3]
+    ui_bin = sys.argv[3] if len(sys.argv) == 4 else None
 
-    test_unit_helpers()
-    print("[ok] provider unit helpers")
-    test_subsonic(smoke_bin, player_bin, ui_bin, backend, python)
-    print("[ok] subsonic/navidrome end-to-end streaming")
-    test_jellyfin(smoke_bin, player_bin, backend, python)
-    print("[ok] jellyfin end-to-end streaming")
+    test_subsonic(smoke_bin, player_bin, ui_bin)
+    print("[ok] native C++ subsonic/navidrome end-to-end streaming")
+    test_jellyfin(smoke_bin, player_bin)
+    print("[ok] native C++ jellyfin end-to-end streaming")
     return 0
 
 

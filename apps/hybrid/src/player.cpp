@@ -1,6 +1,6 @@
 #include "player.hpp"
 
-#include "sidecar.hpp"
+#include "providers/provider_service.hpp"
 
 #include <algorithm>
 #include <clocale>
@@ -24,8 +24,8 @@ bool looks_like_url(std::string_view value) {
 
 } // namespace
 
-Player::Player(Sidecar* sidecar, PlayerOptions options)
-    : sidecar_(sidecar), options_(std::move(options)) {}
+Player::Player(ProviderService* providers, PlayerOptions options)
+    : providers_(providers), options_(std::move(options)) {}
 
 Player::~Player() { stop(); }
 
@@ -642,14 +642,12 @@ std::optional<std::string> Player::resolve_track(const Track& track) const {
 }
 
 std::optional<std::string> Player::default_resolve(const Track& track) const {
-    if (!sidecar_) throw std::runtime_error("player has no resolver configured");
+    if (!providers_) {
+        throw std::runtime_error("player has no provider configured");
+    }
 
-    nlohmann::json request = {{"cmd", "resolve"}};
-    request["id"] = track.id;
-    const auto reply = sidecar_->request(request);
-
-    if (auto it = reply.find("url"); it != reply.end() && it->is_string())
-        return it->get<std::string>();
+    const ResolveResult result = providers_->resolve(track.id);
+    if (!result.url.empty()) return result.url;
     return std::nullopt;
 }
 

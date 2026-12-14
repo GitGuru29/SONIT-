@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Headless Phase 4 test: play two generated tones through libmpv.
+"""Headless playback test: play two generated tones through libmpv.
 
-Uses ao=null and a high playback speed, so it needs no audio device and runs in
-well under a second of wall time. Exits non-zero if the queue does not advance
-on EOF or the resolver is never asked for the first track.
+Uses ao=null so it needs no audio device. Exits non-zero if the queue does not
+advance on EOF or the next track is never pre-fetched at 75%.
 """
 
 from __future__ import annotations
@@ -33,18 +32,15 @@ def write_tone(path: Path, frequency: float, seconds: float = 1.2,
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("usage: player_smoke.py BINARY BACKEND PYTHON", file=sys.stderr)
+    if len(sys.argv) != 2:
+        print("usage: player_smoke.py BINARY", file=sys.stderr)
         return 2
 
-    binary, backend, python = sys.argv[1:4]
+    binary = sys.argv[1]
 
     with tempfile.TemporaryDirectory(prefix="sonit-player-") as temporary:
         library = Path(temporary) / "library"
         library.mkdir()
-        # mpv stops reporting time-pos about half a second before EOF with a
-        # null audio output. The first tone is long enough that the 75%
-        # pre-fetch threshold falls outside that quiet window.
         write_tone(library / "Tone One - Alpha.wav", 440.0, seconds=5.0)
         write_tone(library / "Tone Two - Beta.wav", 660.0, seconds=1.0)
 
@@ -55,9 +51,6 @@ def main() -> int:
         process = subprocess.run(
             [
                 binary,
-                backend,
-                "--python",
-                python,
                 "--query",
                 "",
                 "--ao",

@@ -22,7 +22,7 @@ Implemented:
 Scaffolded:
 
 - `rust/providers` — provider crate for future integrations
-- `apps/hybrid` — a separate C++/Python player stack (sidecar + libmpv + FTXUI)
+- `apps/hybrid` — standalone native C++20 player (`libmpv` + `libcurl` + `OpenSSL` + `FTXUI`)
 
 ## Build
 
@@ -59,13 +59,13 @@ Ctrl+C quits. The full runtime contract is in
 | `tests` | Unit, integration, and pseudo-terminal tests |
 | `docs` | Runtime and provider specifications |
 
-## Hybrid player scaffold
+## Standalone C++20 player (`apps/hybrid`)
 
-`apps/hybrid` is independent of the main build. It pairs a persistent Python
-data sidecar with a C++ POSIX-pipe bridge, a libmpv playback engine with queue
-transitions, EOF auto-advance, next-track pre-fetch, and an FTXUI three-pane
-interface. It currently indexes a local audio library by filesystem path; the
-resolver is a deliberate seam for a future provider module.
+`apps/hybrid` is independent of the main build. It compiles into a single native
+C++20 binary (`hybrid-ui`) with zero Python runtime dependency, combining
+in-process providers (Local Library, Navidrome/OpenSubsonic, Jellyfin, and
+Google OAuth + YouTube Data API v3 companion with MPRIS control), a non-blocking
+`libmpv` playback engine with 75% next-track pre-fetch, and an FTXUI interface.
 
 ```bash
 cmake -S apps/hybrid -B build/hybrid
@@ -73,8 +73,8 @@ cmake --build build/hybrid --target hybrid-ui -j
 ctest --test-dir build/hybrid --output-on-failure
 ```
 
-Run it with `SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-ui
-apps/hybrid/backend.py`.
+Run it with `SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-ui` (or press `g`
+inside the UI to sign in with Google).
 
-See [`apps/hybrid/README.md`](apps/hybrid/README.md) for keys, the wire
-protocol, and options.
+See [`apps/hybrid/README.md`](apps/hybrid/README.md) for keys, provider env
+vars, and ArchTitan OS packaging details.

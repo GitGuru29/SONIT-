@@ -1,5 +1,7 @@
 #pragma once
 
+#include "providers/common.hpp"
+
 #include <mpv/client.h>
 
 #include <atomic>
@@ -16,13 +18,7 @@
 
 namespace sonit::hybrid {
 
-class Sidecar;
-
-struct Track {
-    std::string id;
-    std::string title;
-    std::string artist;
-};
+class ProviderService;
 
 struct PlayerOptions {
     // libmpv audio output. "null" is useful for headless tests.
@@ -46,19 +42,15 @@ struct PlayerState {
 //
 // Track resolution and loading run on a dedicated load worker thread so
 // set_queue(), next(), previous(), and EOF transitions never block the UI
-// thread or mpv event loop on network-backed resolvers. Rapid track changes
+// thread or mpv event loop on network-backed providers. Rapid track changes
 // coalesce via a monotonic load generation counter, discarding stale resolves.
-//
-// start() must be called before set_queue()/play(). Commands are safe to call
-// from any thread. Callbacks run on player threads and should be short:
-// on_prefetched runs on the pre-fetch worker, on_track_started on the load
-// worker, and on_finished/on_error on the load or event thread.
 class Player {
 public:
     // Returns a playable URL or local path for a track, or std::nullopt.
     using Resolver = std::function<std::optional<std::string>(const Track&)>;
 
-    explicit Player(Sidecar* sidecar = nullptr, PlayerOptions options = {});
+    explicit Player(ProviderService* providers = nullptr,
+                    PlayerOptions options = {});
     ~Player();
 
     Player(const Player&) = delete;
@@ -67,7 +59,7 @@ public:
     void start();
     void stop();
 
-    // Overrides the default sidecar-backed resolver.
+    // Overrides the default ProviderService-backed resolver.
     void set_resolver(Resolver resolver);
 
     void set_queue(std::vector<Track> tracks, std::size_t start = 0);
@@ -83,7 +75,6 @@ public:
     PlayerState state() const;
     bool has_track() const;
 
-    // Snapshot of the queue and the index of the current track, for the UI.
     std::vector<Track> queue() const;
     std::optional<std::size_t> current_index() const;
 
@@ -132,7 +123,7 @@ private:
     void notify_error(const std::string& message) const;
     void notify_prefetched(const Track& track);
 
-    Sidecar* sidecar_{nullptr};
+    ProviderService* providers_{nullptr};
     PlayerOptions options_;
     mpv_handle* mpv_{nullptr};
     std::mutex mpv_mutex_;

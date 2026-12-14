@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pseudo-terminal smoke test for the FTXUI front end.
+"""Pseudo-terminal smoke test for the standalone C++ FTXUI front end.
 
 Spawns hybrid-ui against a one-track temporary library, waits for the list to
 paint, starts the track from the menu, and quits with ``q``. Uses ao=null so no
@@ -56,11 +56,11 @@ def read_until(master: int, needles: list[bytes], timeout: float = 10.0) -> byte
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("usage: ui_smoke.py BINARY BACKEND PYTHON", file=sys.stderr)
+    if len(sys.argv) != 2:
+        print("usage: ui_smoke.py BINARY", file=sys.stderr)
         return 2
 
-    binary, backend, python = sys.argv[1:4]
+    binary = sys.argv[1]
 
     with tempfile.TemporaryDirectory(prefix="sonit-ui-") as temporary:
         library = Path(temporary) / "library"
@@ -77,7 +77,7 @@ def main() -> int:
         termios.tcsetwinsize(slave, (30, 100))
 
         process = subprocess.Popen(
-            [binary, backend, "--python", python, "--ao", "null", "--speed", "1"],
+            [binary, "--ao", "null", "--speed", "1"],
             stdin=slave,
             stdout=slave,
             stderr=subprocess.PIPE,
@@ -90,8 +90,6 @@ def main() -> int:
             os.write(master, b"\r")  # start the selected entry
             read_until(master, [b"Playing"])
             os.write(master, b"q")
-            # Keep draining until the child closes the pty, or its final
-            # screen-restore writes could block on a full buffer.
             deadline = time.monotonic() + 10
             while process.poll() is None and time.monotonic() < deadline:
                 if select.select([master], [], [], 0.1)[0]:
@@ -116,7 +114,7 @@ def main() -> int:
         if process.returncode != 0:
             print(f"ui smoke failed (exit {process.returncode})", file=sys.stderr)
             return 1
-        if "Traceback" in stderr or "hybrid-ui:" in stderr:
+        if "hybrid-ui:" in stderr:
             print("ui smoke failed: unhandled error", file=sys.stderr)
             return 1
 
