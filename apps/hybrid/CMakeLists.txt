@@ -85,6 +85,25 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
                     ${Python3_EXECUTABLE})
             set_tests_properties(hybrid_ui_smoke PROPERTIES TIMEOUT 60)
+
+            add_test(NAME hybrid_providers_smoke
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/providers_smoke.py
+                    $<TARGET_FILE:hybrid-smoke>
+                    $<TARGET_FILE:hybrid-player-smoke>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
+                    ${Python3_EXECUTABLE}
+                    $<TARGET_FILE:hybrid-ui>)
+            set_tests_properties(hybrid_providers_smoke PROPERTIES TIMEOUT 90)
+        else()
+            add_test(NAME hybrid_providers_smoke
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/providers_smoke.py
+                    $<TARGET_FILE:hybrid-smoke>
+                    $<TARGET_FILE:hybrid-player-smoke>
+                    ${CMAKE_CURRENT_SOURCE_DIR}/backend.py
+                    ${Python3_EXECUTABLE})
+            set_tests_properties(hybrid_providers_smoke PROPERTIES TIMEOUT 90)
         endif()
     endif()
 endif()

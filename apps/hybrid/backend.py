@@ -5,177 +5,126 @@ Reads one JSON request per line on stdin and writes one JSON reply per line on
 stdout. Only stdout carries protocol data; diagnostics go to stderr so a
 wayward warning can never corrupt the pipe.
 
-Phase 2 keeps the data source deliberately small and local: it indexes audio
-files under SONIT_LIBRARY (default: ~/Music). The ``resolve`` command only
-returns paths that exist inside that library. Any other resolver belongs in a
-separate, provider-specific module -- not here.
+Supports plug-in music providers selected via environment variables:
+  - Subsonic / OpenSubsonic (Navidrome, Gonic, Airsonic, Ampache)
+  - Jellyfin
+  - Local filesystem library (fallback when no remote server is configured)
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-AUDIO_EXTENSIONS = {
-    ".mp3",
-    ".flac",
-    ".ogg",
-    ".opus",
-    ".m4a",
-    ".aac",
-    ".wav",
-}
+# Ensure sibling `providers` package is importable regardless of cwd.
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from providers import Provider, create_provider  # noqa: E402
+from providers.base import clamp_limit, redact_url  # noqa: E402
+
+_REPLY_LOCK = threading.Lock()
 
 
 def log(message: str) -> None:
-    print(f"[backend] {message}", file=sys.stderr, flush=True)
-
-
-def library_root() -> Path:
-    configured = os.environ.get("SONIT_LIBRARY")
-    if configured:
-        return Path(configured).expanduser()
-    return Path.home() / "Music"
-
-
-def guess_metadata(path: Path) -> tuple[str, str]:
-    """Return (title, artist) from a filename like 'Artist - Title.ext'."""
-    stem = path.stem.strip()
-    if " - " in stem:
-        artist, title = stem.split(" - ", 1)
-        if artist.strip() and title.strip():
-            return title.strip(), artist.strip()
-    return stem, ""
-
-
-def scan_library(root: Path) -> list[dict]:
-    if not root.is_dir():
-        return []
-
-    tracks: list[dict] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
-            continue
-        try:
-            path.stat()
-        except OSError:
-            continue
-        title, artist = guess_metadata(path)
-        tracks.append(
-            {
-                "id": str(path),
-                "title": title,
-                "artist": artist,
-                "album": path.parent.name,
-                "duration": 0,
-                "path": str(path),
-            }
-        )
-    return tracks
-
-
-LIBRARY = scan_library(library_root())
-
-
-def matches(track: dict, tokens: list[str]) -> bool:
-    haystack = " ".join(
-        (track["title"], track["artist"], track["album"], track["path"])
-    ).lower()
-    return all(token in haystack for token in tokens)
-
-
-def cmd_ping(_request: dict) -> dict:
-    return {
-        "pong": True,
-        "library": str(library_root()),
-        "tracks": len(LIBRARY),
-    }
-
-
-def cmd_search(request: dict) -> list[dict]:
-    query = str(request.get("query", "")).strip().lower()
-    try:
-        limit = int(request.get("limit", 50))
-    except (TypeError, ValueError):
-        limit = 50
-    limit = max(1, min(limit, 200))
-
-    tokens = query.split()
-    found = [track for track in LIBRARY if matches(track, tokens)]
-    return found[:limit]
-
-
-def cmd_playlists(_request: dict) -> list[dict]:
-    return [{"id": "local", "name": "Local Library", "track_count": len(LIBRARY)}]
-
-
-def cmd_resolve(request: dict) -> dict:
-    track_id = request.get("id")
-    if not isinstance(track_id, str):
-        raise ValueError("resolve requires a string id")
-
-    path = Path(track_id)
-    if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
-        raise ValueError(f"not a playable local track: {track_id}")
-
-    return {"url": str(path), "title": path.stem}
-
-
-COMMANDS = {
-    "ping": cmd_ping,
-    "search": cmd_search,
-    "playlists": cmd_playlists,
-    "resolve": cmd_resolve,
-}
-
-
-def handle(request: dict) -> object:
-    command = request.get("cmd")
-    handler = COMMANDS.get(command)
-    if handler is None:
-        raise ValueError(f"unknown command: {command!r}")
-    return handler(request)
+    print(f"[backend] {redact_url(message)}", file=sys.stderr, flush=True)
 
 
 def reply_line(reply: dict) -> None:
-    print(json.dumps(reply, separators=(",", ":")), flush=True)
+    encoded = json.dumps(reply, separators=(",", ":"))
+    with _REPLY_LOCK:
+        print(encoded, flush=True)
+
+
+def init_provider() -> tuple[Provider | None, str | None]:
+    try:
+        return create_provider(), None
+    except Exception as error:  # noqa: BLE001 - surface config errors to UI
+        return None, redact_url(str(error))
+
+
+def handle(provider: Provider | None, init_error: str | None, request: dict) -> object:
+    command = request.get("cmd")
+    if provider is None:
+        raise RuntimeError(init_error or "provider failed to initialize")
+
+    if command == "ping":
+        return provider.ping()
+    if command == "search":
+        query = str(request.get("query", ""))
+        limit = clamp_limit(request.get("limit", 50))
+        return provider.search(query, limit=limit)
+    if command == "playlists":
+        return provider.playlists()
+    if command == "playlist_tracks":
+        playlist_id = request.get("id")
+        if not isinstance(playlist_id, str):
+            raise ValueError("playlist_tracks requires a string id")
+        limit = clamp_limit(request.get("limit", 200), default=200)
+        return provider.playlist_tracks(playlist_id, limit=limit)
+    if command == "resolve":
+        track_id = request.get("id")
+        if not isinstance(track_id, str):
+            raise ValueError("resolve requires a string id")
+        return provider.resolve(track_id)
+
+    raise ValueError(f"unknown command: {command!r}")
+
+
+def _process_request(
+    provider: Provider | None, init_error: str | None, request: dict
+) -> None:
+    reply: dict = {}
+    if "request_id" in request:
+        reply["request_id"] = request["request_id"]
+
+    try:
+        reply.update({"ok": True, "result": handle(provider, init_error, request)})
+    except Exception as error:  # noqa: BLE001 - report every failure to the client
+        reply.update({"ok": False, "error": redact_url(str(error))})
+
+    try:
+        reply_line(reply)
+    except BrokenPipeError:
+        pass
 
 
 def main() -> None:
-    log(f"ready; library {library_root()} ({len(LIBRARY)} tracks)")
+    provider, init_error = init_provider()
+    if provider is not None:
+        summary = getattr(provider, "summary", lambda: provider.name)()
+        log(f"ready; provider={provider.name} ({summary})")
+    else:
+        log(f"configuration error: {init_error}")
 
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="sonit-req") as pool:
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
 
-        try:
-            request = json.loads(line)
-        except json.JSONDecodeError as error:
-            reply_line({"ok": False, "error": f"bad json: {error}"})
-            continue
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError as error:
+                reply_line({"ok": False, "error": f"bad json: {error}"})
+                continue
 
-        if not isinstance(request, dict):
-            reply_line({"ok": False, "error": "request must be an object"})
-            continue
+            if not isinstance(request, dict):
+                reply_line({"ok": False, "error": "request must be an object"})
+                continue
 
-        reply: dict = {}
-        if "request_id" in request:
-            reply["request_id"] = request["request_id"]
+            if request.get("cmd") == "shutdown":
+                reply: dict = {"ok": True, "result": {"bye": True}}
+                if "request_id" in request:
+                    reply["request_id"] = request["request_id"]
+                reply_line(reply)
+                return
 
-        if request.get("cmd") == "shutdown":
-            reply.update({"ok": True, "result": {"bye": True}})
-            reply_line(reply)
-            return
-
-        try:
-            reply.update({"ok": True, "result": handle(request)})
-        except Exception as error:  # noqa: BLE001 - report every failure to the client
-            reply.update({"ok": False, "error": str(error)})
-
-        reply_line(reply)
+            pool.submit(_process_request, provider, init_error, request)
 
 
 if __name__ == "__main__":

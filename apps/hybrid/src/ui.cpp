@@ -105,11 +105,11 @@ void Ui::shutdown() {
     player_.set_on_finished({});
     player_.set_on_error({});
     player_.set_on_prefetched({});
-    player_.stop();
 
-    // Stopping the sidecar fails any in-flight search, so joining the
-    // search thread cannot hang behind a busy worker.
+    // Stopping the sidecar first fails any in-flight search, load, or prefetch
+    // request immediately so joining worker threads cannot hang on the network.
     sidecar_.stop();
+    player_.stop();
 
     {
         std::lock_guard lock(search_mutex_);
@@ -161,7 +161,8 @@ void Ui::tick_loop(std::stop_token token) {
         for (int i = 0; i < 5 && !token.stop_requested(); ++i)
             std::this_thread::sleep_for(50ms);
         if (token.stop_requested()) break;
-        if (player_.state().playing) notify();
+        const PlayerState current = player_.state();
+        if (current.playing || current.loading) notify();
     }
 }
 
@@ -234,6 +235,7 @@ void Ui::play_selected() {
     const auto start = static_cast<std::size_t>(selected_);
     if (start >= menu_tracks_.size()) return;
     player_.set_queue(menu_tracks_, start);
+    notify();
 }
 
 bool Ui::handle_event(ftxui::Event event) {
@@ -261,6 +263,7 @@ bool Ui::handle_event(ftxui::Event event) {
     }
     if (event == ftxui::Event::Character('n')) {
         player_.next();
+        notify();
         return true;
     }
     if (event == ftxui::Event::Character('/')) {
@@ -336,6 +339,9 @@ ftxui::Element Ui::render() {
     if (!state.error.empty()) {
         status = state.error;
         status_color = ftxui::Color::RedLight;
+    } else if (state.loading) {
+        status = "Loading...";
+        status_color = ftxui::Color::Cyan;
     } else if (state.playing) {
         status = "Playing";
         status_color = ftxui::Color::Gold1;

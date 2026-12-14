@@ -49,6 +49,7 @@ def main() -> int:
         write_tone(library / "Tone Two - Beta.wav", 660.0, seconds=1.0)
 
         environment = dict(os.environ)
+        environment["SONIT_PROVIDER"] = "local"
         environment["SONIT_LIBRARY"] = str(library)
 
         process = subprocess.run(

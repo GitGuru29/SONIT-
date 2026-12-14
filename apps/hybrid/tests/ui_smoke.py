@@ -68,6 +68,7 @@ def main() -> int:
         write_tone(library / "Tone One - Alpha.wav", 440.0)
 
         environment = dict(os.environ)
+        environment["SONIT_PROVIDER"] = "local"
         environment["SONIT_LIBRARY"] = str(library)
         environment["TERM"] = "xterm-256color"
         environment["NO_COLOR"] = ""
@@ -99,9 +100,10 @@ def main() -> int:
                             break
                     except OSError:
                         break
-            if process.poll() is None:
-                raise AssertionError("hybrid-ui did not exit after q")
-            process.wait(timeout=5)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                raise AssertionError("hybrid-ui did not exit after q") from error
         except Exception:
             process.send_signal(signal.SIGKILL)
             process.wait(timeout=5)

@@ -10,15 +10,17 @@ deliberately separate from the existing SONIT terminal client, so the root
 | Path | Phase | Purpose |
 | --- | --- | --- |
 | `CMakeLists.txt` | 1 | FetchContent FTXUI, system libmpv, nlohmann-json |
-| `backend.py` | 2 | Line-delimited JSON sidecar over the local audio library |
+| `backend.py` | 2 | Concurrent line-delimited JSON sidecar with plug-in providers |
+| `providers/` | 2 | Plug-in providers: `subsonic.py`, `jellyfin.py`, `local.py` |
 | `src/sidecar.*` | 3 | `fork`/`dup2`/`execvp`, id-matched request/response bridge |
-| `src/player.*` | 4 | libmpv event thread, queue, EOF advance, 75% pre-fetch |
+| `src/player.*` | 4 | libmpv event thread, non-blocking load worker, queue, EOF advance, 75% pre-fetch |
 | `src/ui.*` | 5 | FTXUI panes, async search worker, player event bridge |
 | `src/ui_main.cpp` | 5 | `hybrid-ui` entry point |
 | `src/main.cpp` | 6 | Smoke harness: ping, search, resolve without a UI |
 | `src/player_smoke.cpp` | 6 | Headless playback harness (`ao=null`) |
 | `tests/player_smoke.py` | 4 | Generated tones; asserts auto-advance and pre-fetch |
 | `tests/ui_smoke.py` | 5 | Pseudo-terminal test: paint, play, quit |
+| `tests/providers_smoke.py` | 7 | Mock Subsonic/Navidrome & Jellyfin HTTP streaming tests |
 
 ## Build
 
@@ -33,9 +35,50 @@ while working on the backend with `-DHYBRID_BUILD_UI=OFF`.
 
 ## Run the interface
 
+Local library (default fallback when no remote server is configured):
+
 ```bash
 SONIT_LIBRARY="$HOME/Music" ./build/hybrid/hybrid-ui apps/hybrid/backend.py
 ```
+
+Navidrome / OpenSubsonic / Subsonic:
+
+```bash
+SONIT_SUBSONIC_URL="https://music.example.com" \
+SONIT_SUBSONIC_USER="alice" \
+SONIT_SUBSONIC_PASSWORD="your-password" \
+./build/hybrid/hybrid-ui apps/hybrid/backend.py
+```
+
+Jellyfin (API key or username + password):
+
+```bash
+SONIT_JELLYFIN_URL="https://jellyfin.example.com" \
+SONIT_JELLYFIN_API_KEY="your-api-key" \
+./build/hybrid/hybrid-ui apps/hybrid/backend.py
+```
+
+### Provider configuration
+
+`backend.py` auto-selects a provider from environment variables (override with
+`SONIT_PROVIDER=local|subsonic|navidrome|jellyfin|auto`):
+
+| Variable | Provider | Purpose |
+| --- | --- | --- |
+| `SONIT_PROVIDER` | All | `auto` (default), `subsonic`/`navidrome`, `jellyfin`, or `local` |
+| `SONIT_HTTP_TIMEOUT` | Remote | HTTP timeout in seconds (default `15`) |
+| `SONIT_INSECURE_TLS` | Remote | Set to `1` to allow self-signed TLS certs |
+| `SONIT_SUBSONIC_URL` (or `SONIT_NAVIDROME_URL`) | Subsonic | Server base URL |
+| `SONIT_SUBSONIC_USER` (or `SONIT_NAVIDROME_USER`) | Subsonic | Username |
+| `SONIT_SUBSONIC_PASSWORD` (or `SONIT_NAVIDROME_PASSWORD`) | Subsonic | Password (sent as salted MD5 token) |
+| `SONIT_SUBSONIC_TOKEN`, `SONIT_SUBSONIC_SALT` | Subsonic | Precomputed token/salt alternative |
+| `SONIT_SUBSONIC_FORMAT`, `SONIT_SUBSONIC_BITRATE` | Subsonic | Optional transcode format and maxBitRate |
+| `SONIT_JELLYFIN_URL` | Jellyfin | Server base URL |
+| `SONIT_JELLYFIN_API_KEY` (or `SONIT_JELLYFIN_TOKEN`) | Jellyfin | API key or user access token |
+| `SONIT_JELLYFIN_USER`, `SONIT_JELLYFIN_PASSWORD` | Jellyfin | Username/password auth (`AuthenticateByName`) |
+| `SONIT_JELLYFIN_USER_ID` | Jellyfin | Optional explicit user ID (auto-discovered if omitted) |
+| `SONIT_JELLYFIN_CONTAINER`, `SONIT_JELLYFIN_BITRATE` | Jellyfin | Optional universal audio transcoding |
+| `SONIT_LIBRARY` | Local | Local audio directory (default `~/Music`) |
 
 `hybrid-ui` takes an optional backend path and the flags `--python`,
 `--ao DRIVER`, and `--speed FACTOR`. The interface fills the library list on
@@ -120,9 +163,14 @@ Quitting stops the ticker, clears the player callbacks, stops the player and
 the sidecar, and only then joins the search thread. Stopping the sidecar first
 makes an in-flight search fail fast instead of holding up shutdown.
 
-Starting a track (`Enter` in the results) calls `Player::set_queue` on the
-interface thread. Local files resolve immediately; a provider with network
-latency should move that call behind a worker like the search thread.
+Starting a track (`Enter` in the results) schedules resolution and `loadfile`
+on `Player`'s dedicated load worker thread, so network-backed providers show
+`Loading...` in the now-playing bar without blocking the interface thread.
+Rapid track changes coalesce through a monotonic generation counter.
+
+Quitting stops the ticker, clears the player callbacks, stops the sidecar first
+(failing any in-flight HTTP/sidecar calls immediately), stops the player, and
+then joins the search thread.
 
 `tests/ui_smoke.py` drives the real binary through a pseudo-terminal: it waits
 for the list to paint, presses `Enter` to start a generated tone, waits for
@@ -150,12 +198,12 @@ Reply:
 `id` on purpose: reusing one key for both would let the transport overwrite the
 payload.
 
-Commands: `ping`, `search`, `playlists`, `resolve`, `shutdown`.
+Commands: `ping`, `search`, `playlists`, `playlist_tracks`, `resolve`, `shutdown`.
 
-`resolve` accepts an id produced by `search` and must return a local
-`file://`-style path. It rejects anything outside the indexed audio set. This
-is the seam where a real provider plugs in; the bridge, the player, and the UI
-do not care what is behind it.
+`resolve` accepts an id produced by `search` or `playlist_tracks` and returns a
+playable local path (in local mode) or authenticated HTTP(S) stream URL (in
+Subsonic/Jellyfin mode). Sensitive query parameters are never displayed in the
+UI or written to diagnostics.
 
 ## Notes
 
